@@ -1,0 +1,7 @@
+# analysis / verification scripts (tested with these, Python 3.13)
+numpy>=1.26
+pandas>=2.0
+scipy>=1.11
+matplotlib>=3.8
+# training cells (Kaggle, Tesla T4): torch 2.10+cu128; Opacus is optional (only for an accountant cross-check)
+# torch>=2.1

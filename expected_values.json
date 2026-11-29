@@ -1,0 +1,22 @@
+{
+ "iid|epoch effect (E2-E1, no-DP)": 8.76,
+ "iid|matched DP cost eps2 (noDP E1 - DP E1)": 22.02,
+ "iid|original confounded (noDP E2 - DP E1)": 30.78,
+ "iid|matched DP cost eps2, E2": 30.25,
+ "iid|gain eps8 vs eps2": 4.18,
+ "iid|gain eps16 vs eps2": 5.52,
+ "iid|DP cost at eps16": 16.33,
+ "iid|Top-K cost (no EF)": 8.23,
+ "iid|Top-K cost (with EF)": 4.02,
+ "iid|EF gain": 4.21,
+ "0.1|epoch effect (E2-E1, no-DP)": 7.24,
+ "0.1|matched DP cost eps2 (noDP E1 - DP E1)": 7.71,
+ "0.1|original confounded (noDP E2 - DP E1)": 14.95,
+ "0.1|matched DP cost eps2, E2": 12.61,
+ "0.1|gain eps8 vs eps2": 1.0,
+ "0.1|gain eps16 vs eps2": 1.42,
+ "0.1|DP cost at eps16": 4.43,
+ "0.1|Top-K cost (no EF)": 20.77,
+ "0.1|Top-K cost (with EF)": 5.16,
+ "0.1|EF gain": 15.61
+}

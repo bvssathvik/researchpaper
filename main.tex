@@ -1,0 +1,865 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+\newcommand{\FigA}[1]{\includegraphics[trim=43.2bp 496.8bp 43.2bp 44.6bp,clip,width=#1]{f/pg4.pdf}}
+\newcommand{\FigB}[1]{\includegraphics[trim=313.0bp 563.0bp 49.0bp 44.6bp,clip,width=#1]{f/pg6.pdf}}
+\newcommand{\FigC}[1]{\includegraphics[trim=44.6bp 583.2bp 306.0bp 44.6bp,clip,width=#1]{f/pg7.pdf}}
+\newcommand{\FigD}[1]{\includegraphics[trim=44.6bp 518.4bp 46.8bp 44.6bp,clip,width=#1]{f/pg8.pdf}}
+\newcommand{\FigE}[1]{\includegraphics[trim=44.6bp 586.8bp 46.8bp 46.0bp,clip,width=#1]{f/pg9.pdf}}
+\newcommand{\FigF}[1]{\includegraphics[trim=44.6bp 350.0bp 306.0bp 255.6bp,clip,width=#1]{f/pg9.pdf}}
+\newcommand{\auprc}{AUPRC}
+\renewcommand{\arraystretch}{1.08}
+\begin{document}
+\title{Privacy-Preserving Data Analytics Using Federated Learning: An Empirical Study of Non-IID Data Heterogeneity and Differential Privacy, with Validation on Financial Fraud Detection}
+\author{\IEEEauthorblockN{Sathvik Boddupalli}
+\IEEEauthorblockA{Department of Computer Science and Engineering\\
+Amrita Vishwa Vidyapeetham\\
+Vijayawada, Andhra Pradesh, India}}
+\maketitle
+\begin{abstract}
+Federated learning (FL) keeps raw data on clients and differential privacy (DP) limits what shared updates reveal, but their joint effect under non-IID data is rarely isolated. We cross Dirichlet label skew $\alpha\in\{0.1,0.3,0.5,\text{IID}\}$ with $\epsilon\in\{2.0,\infty\}$ for a ResNet-10 (4.9M parameters, GroupNorm) on CIFAR-10 in a 10-client simulation, five seeds per cell. Without DP, accuracy falls from $70.06\pm0.66\%$ (IID) to $45.31\pm7.94\%$ ($\alpha=0.1$). With noise calibrated to a nominal $\epsilon=2.0$ for the median client, every split ends at 19.81--24.24\%, so the DP cost is a floor effect, not a skew--noise interaction; this grid's $\epsilon=2.0$ is a nominal calibration, not an established guarantee, because its sampler does not match its accountant. A reduced re-run with matched local epochs and Poisson sampling (66 runs, 3--5 seeds) shows that unequal epochs inflated the IID gap by 8.8 pp, DP stays at 23.3\% against 45.3\% non-private, and $\epsilon=16$ reaches only 29.1\%; Top-$K$ without error feedback fell to chance in 2 of 3 skewed runs. On credit-card fraud, a no-SMOTE, validation-frozen follow-up (214 runs) shows that DP works at IID ($\epsilon=2$ costs 15.8\% of AUPRC) but collapses to chance in 3 of 5 runs at $\alpha=0.5$ and 4 of 5 at $\alpha=0.1$; FedProx does not repair it.
+\end{abstract}
+\begin{IEEEkeywords}
+federated learning, differential privacy, non-IID data, R\'enyi differential privacy, gradient sparsification, fraud detection
+\end{IEEEkeywords}
+
+\section{Introduction}
+Institutions that hold sensitive records, such as banks holding card transactions, often cannot pool them for model training. Federated learning (FL) addresses this by training a shared model while the raw data stay with each client \cite{mcmahan,kairouz,bonawitz}. FL alone does not make the exchanged updates harmless: gradients can be inverted to recover training inputs \cite{zhu}. Differential privacy (DP) offers a quantifiable bound on what the updates reveal, and DP-SGD \cite{abadi} makes it practical for neural networks by clipping per-sample gradients and adding Gaussian noise.
+
+Both ingredients cost utility, and the costs interact with the data distribution. Client data are rarely identically distributed, and label skew is known to degrade federated training \cite{zhao,hsieh,li8}. DP noise degrades it as well. Studies usually vary one factor at a time; what is needed to separate them is a single controlled grid that crosses skew with a fixed privacy level and reports variance over seeds. A second difficulty is interpretive. When DP drives accuracy close to the chance level for every split, the difference between private and non-private accuracy is bounded by the non-private accuracy itself, so a comparison of ``DP cost'' across skew levels can reflect the ceiling of the non-private model rather than any property of the noise.
+
+Data-protection regimes such as India's Digital Personal Data Protection Act \cite{dpdp} restrict how personal data may be transferred and processed, which motivates keeping transaction records local. We treat FL and DP as technical measures that support data-minimisation goals. We make no claim about legal compliance, which depends on the deployment and on legal interpretation.
+
+This paper reports a controlled empirical study that addresses three research questions. \textbf{RQ1:} How does Dirichlet label skew change federated accuracy without DP? \textbf{RQ2:} At a fixed approximate sample-level budget of $\epsilon=2.0$, how much utility is lost, and does the loss depend on skew beyond what the non-private accuracy explains? \textbf{RQ3:} Do the conclusions carry over to a binary, imbalanced task (credit-card fraud) when evaluated by rank metrics and by fixed versus best thresholds? Its contributions are as follows.
+\begin{itemize}
+\item \textbf{A measured grid.} A $4\times2$ grid over Dirichlet skew $\alpha\in\{0.1,0.3,0.5,\text{IID}\}$ and $\epsilon\in\{2.0,\infty\}$ for a ResNet-10 with GroupNorm in a 10-client simulation, with five seeds per cell and a centralized reference of $89.19\pm0.29\%$ (Table~\ref{t:acc}, Fig.~\ref{fig:acc}).
+\item \textbf{A floor-effect reading of the DP cost.} With noise calibrated to $\epsilon=2.0$ for the median client, all splits end at 19.81--24.24\%, near the 10\% chance level. The DP cost (25.5--45.8 pp) tracks the non-private accuracy (Table~\ref{t:cost}, Fig.~\ref{fig:cost}), and we do not read it as an interaction between skew and noise. We reconstruct every client's partition and account privacy per client: the median client meets $\epsilon=2.0$ under a Poisson-sampling assumption, but under skew smaller clients reach up to $\epsilon=9.71$ (Table~\ref{t:pc}, Fig.~\ref{fig:acct}), and a bound that does not use sampling amplification gives $\epsilon\approx77$--87 (Section~\ref{s:acct}).
+\item \textbf{A fraud-detection check with the DP-valid pipeline as primary.} The primary fraud result is the no-SMOTE, validation-frozen follow-up (Section~\ref{s:fraudmain}). The original SMOTE pipeline, where FL+DP reaches AUROC 0.966--0.973 versus 0.982 centralized and its fixed-threshold F1 advantage is a calibration artifact, is moved to Appendix~\ref{a:fraudorig} and is not DP-valid.
+\item \textbf{A controlled follow-up (Section~\ref{s:follow}).} 214 further runs in a second pipeline, with a matched non-private baseline, a validation-frozen threshold, per-client noise multipliers and Poisson sampling. Fraud DP training works at IID and collapses under skew; the collapse is diagnosed but not fixed, and FedProx does not repair it.
+\item \textbf{A matched-epoch, Poisson-sampled ResNet-10 check (Section~\ref{s:fix}).} A reduced re-run of the same architecture (66 runs, 3--5 seeds per cell) with equal local epochs in both arms and a per-client noise multiplier. It isolates the epoch confound (8.8 pp at IID, 7.2 pp at $\alpha=0.1$), shows that DP accuracy rises only slowly with $\epsilon$ at IID (23.3, 27.8 and 29.1\% at $\epsilon=2$, 8 and 16) and not measurably at $\alpha=0.1$, and measures the cost of Top-$K$ with and without error feedback on the ResNet-10. It does not validate the original grid's accounting.
+\item \textbf{Open reporting of confounds.} We list the design choices that limit interpretation (Section~\ref{s:threats}) and give the configuration needed to reproduce the runs (Appendices~\ref{a:repro} and~\ref{a:follow}).
+\end{itemize}
+We do not propose a new federated learning algorithm; the contribution is the controlled study and its interpretation.
+
+Section~\ref{s:rel} reviews related work, Section~\ref{s:prob} formalizes the problem, Section~\ref{s:method} describes the method, Section~\ref{s:setup} the experimental setup, and Section~\ref{s:results} the results. Sections~\ref{s:disc} to~\ref{s:future} discuss implications, limitations and future work.
+
+\section{Related Work}\label{s:rel}
+\textbf{Federated learning under non-IID data.} FedAvg \cite{mcmahan} averages locally trained models and was evaluated on label-sorted partitions of MNIST. Later work reports that skewed label distributions degrade accuracy and attributes this to weight divergence between client models \cite{zhao}. Normalization layers matter in this regime: batch normalization behaves poorly under non-IID data, and group normalization is a remedy \cite{hsieh}. FedProx \cite{li8} adds a proximal term to limit local drift, SCAFFOLD \cite{scaffold} corrects drift with control variates, and Wang et al.\ \cite{wang} analyze the objective inconsistency that arises when clients perform different numbers of local steps. Surveys cover these directions and open problems \cite{li12,kairouz}.
+
+\textbf{DP-SGD and R\'enyi accounting.} DP-SGD \cite{abadi} bounds each sample's influence by clipping its gradient and adds Gaussian noise; the moments accountant tracks the resulting privacy loss. R\'enyi differential privacy (RDP) \cite{mironov} gives a composition rule that adds RDP values over steps and converts them to $(\epsilon,\delta)$-DP, which is the accounting used by Opacus \cite{opacus}. The foundations, including post-processing and group privacy, are in \cite{dwork}.
+
+\textbf{DP in federated learning.} Geyer et al.\ \cite{geyer} apply DP to FedAvg at the client level, protecting a client's whole contribution. Our setting differs: each client runs DP-SGD locally and protects individual samples, which matches record-level confidentiality of transactions but gives no client-level guarantee.
+
+\textbf{Byzantine-robust aggregation.} Krum \cite{krum} selects the client update closest to its nearest neighbours and tolerates a bounded number of arbitrarily faulty clients. We use it only as a candidate aggregator and report one measured side effect of using it under label skew (Appendix~\ref{a:fraudorig}) and a small directional run (Section~\ref{s:follow}); we make no robustness claim.
+
+\textbf{Recent work closest to this study.} Three lines of recent work bear directly on our caveats. (i) \emph{Sampler and accounting.} Chua et al.\ \cite{chua24,chuaneurips} show that DP-SGD implementations that shuffle data into batches but report privacy parameters computed for Poisson subsampling can misstate the actual guarantee, and give lower bounds that separate the two; Lebeda et al.\ \cite{lebeda} give a realistic setting in which Poisson subsampling yields $\epsilon\approx1$ while sampling without replacement yields $\epsilon>10$. This is the situation of our main grid (Section~\ref{s:acct}), and it is why we treat its $\epsilon=2$ as unestablished. (ii) \emph{DP and heterogeneity in FL.} Noble et al.\ \cite{noble} analyse differentially private federated learning on heterogeneous data and propose a control-variate variant; Wei et al.\ \cite{wei} analyse the trade-off between convergence and privacy in DP-based FL; McMahan et al.\ \cite{mcmahan18} train language models with user-level DP in FedAvg; Andrew et al.\ \cite{andrew} adapt the clipping norm during federated training, which bears on our untuned $C=1$. Li et al.\ \cite{qli} benchmark FL algorithms under several non-IID partitions, among them Dirichlet label skew. (iii) \emph{DP image classification at small $\epsilon$.} Tram\`er and Boneh \cite{tramer} report that end-to-end DP-trained CNNs on CIFAR-10 are well below models built on better features, and De et al.\ \cite{de} show that large batches and careful tuning raise DP accuracy substantially; both are consistent with the near-chance accuracy we see at $\epsilon=2$ with batch size 32, although we did not run their recipes.
+
+\textbf{Evaluation practice.} Many FL studies report a single run per configuration, and DP studies often report accuracy at one privacy level without a non-private reference, which makes a floor effect hard to see. We therefore pair every private cell with a non-private one, report five seeds, and show the chance level in the main figure. For imbalanced tasks such as fraud detection, accuracy is uninformative and threshold-dependent metrics can mislead, so we report rank metrics and both fixed and best-threshold F1 \cite{dalpozzolo}.
+
+\textbf{Positioning.} Table~\ref{t:rel} summarizes how the cited works relate to this study. We do not claim priority for any component; the contribution is the controlled grid, its measured variance, and the explicit reading of the floor effect.
+
+\textbf{What is new, and what is not.} The ingredients (FedAvg, DP-SGD, Dirichlet skew, FedProx, Top-$K$) are known. The study adds four things that we can state from the measurements. (i) A reading rule for DP cost under skew: when private accuracy is near chance, the cost equals the non-private accuracy minus the floor, so cost orderings across $\alpha$ carry no information about an interaction (Section~\ref{s:disc}); we also show that unequal local epochs inflate the IID gap by 8.8 pp in a reduced five-seed check (Section~\ref{s:fix}). (ii) A per-client accounting under skew, showing that one noise multiplier calibrated to the median client gives smaller clients weaker guarantees (up to $\epsilon=9.71$), and a documented mismatch between the sampler used and the sampler assumed by the accountant, in line with recent warnings \cite{chua24,lebeda}. (iii) A fraud diagnosis in which DP training that works at IID collapses to chance in most skewed runs, with a bimodal outcome that makes per-seed counts necessary and a failed repair attempt (FedProx). (iv) A table that states, for every experiment, whether its privacy claim is valid and how strong its evidence is (Tables~\ref{t:pstatus} and~\ref{t:evid}). We do not claim that these findings hold beyond the models, datasets and clip, batch and learning-rate settings tested.
+
+\begin{table*}[t]
+\caption{Related work and its relation to this study. ``Sample-level'' and ``client-level'' refer to the unit protected by DP.}\label{t:rel}
+\centering\footnotesize
+\begin{tabular}{p{3.0cm}p{5.2cm}p{3.6cm}p{4.6cm}}
+\toprule
+Work & What it provides & Privacy notion & Relation to this study\\
+\midrule
+McMahan et al.\ \cite{mcmahan} & FedAvg: local training, weighted averaging & None & Aggregation rule used in all runs\\
+Zhao et al.\ \cite{zhao} & Accuracy loss under skew attributed to weight divergence & None & Motivates the Dirichlet skew sweep\\
+Hsieh et al.\ \cite{hsieh} & Batch normalization fails under non-IID; group normalization as remedy & None & Motivates GroupNorm in ResNet-10\\
+Li et al.\ \cite{li8}; Karimireddy et al.\ \cite{scaffold} & FedProx proximal term; SCAFFOLD control variates & None & FedProx evaluated in Section~\ref{s:follow}; SCAFFOLD not evaluated\\
+Wang et al.\ \cite{wang} & Objective inconsistency with unequal local steps & None & Relevant to our 1-versus-2 local-epoch confound\\
+Abadi et al.\ \cite{abadi}; Mironov \cite{mironov} & DP-SGD; RDP composition and conversion & Sample-level $(\epsilon,\delta)$-DP (centralized training) & Basis of the per-client DP-SGD and accounting\\
+Geyer et al.\ \cite{geyer} & DP applied to FedAvg & Client-level & Different protected unit; not compared\\
+Blanchard et al.\ \cite{krum} & Krum aggregation & None & Candidate aggregator, Section~\ref{s:krum}\\
+Yousefpour et al.\ \cite{opacus}; Beutel et al.\ \cite{flower} & Opacus (DP-SGD, RDP accountant); Flower (FL simulation) & Sample-level DP & Software used for the main grid (Opacus also in Section~\ref{s:follow})\\
+Chua et al.\ \cite{chua24,chuaneurips}; Lebeda et al.\ \cite{lebeda} & Shuffling versus Poisson subsampling: reported $\epsilon$ can differ from the true one & Sample-level $(\epsilon,\delta)$-DP & Explains why our main-grid $\epsilon=2$ is unestablished\\
+Noble et al.\ \cite{noble}; Wei et al.\ \cite{wei}; McMahan et al.\ \cite{mcmahan18}; Andrew et al.\ \cite{andrew} & DP in FL under heterogeneity; user-level DP; adaptive clipping & Mostly client- or user-level & Different protected unit; adaptive clipping untested here\\
+Li et al.\ \cite{qli} & Benchmark of FL algorithms on non-IID partitions & None & Dirichlet skew is one of their partitions\\
+Tram\`er and Boneh \cite{tramer}; De et al.\ \cite{de} & DP image classification: better features, large-batch tuning & Sample-level DP (centralized) & Context for the floor effect; recipes not run\\
+\textbf{This study} & Crossed skew $\times\ \epsilon$ grid, five seeds, ResNet-10 (GroupNorm), fraud check, controlled follow-up & Approximate $(\epsilon,\delta)$-DP at sample level, per client & Quantifies DP cost and its floor-effect reading\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Problem Formulation}\label{s:prob}
+\subsection{Federated Objective}
+Let $K=10$ clients hold local datasets $D_1,\dots,D_K$ with $n_k=|D_k|$ and $n=\sum_k n_k$. The model $f(\cdot;w)$ has $d$ parameters $w\in\mathbb{R}^d$. FedAvg \cite{mcmahan} minimizes
+\begin{align}
+\min_w F(w)&=\sum_{k=1}^{K}\frac{n_k}{n}F_k(w),\nonumber\\
+F_k(w)&=\frac{1}{n_k}\sum_{(x,y)\in D_k}\ell\big(f(x;w),y\big),\label{e:fedavg}
+\end{align}
+where $\ell$ is the cross-entropy loss. In round $t$ every client starts from the global model $w^t$, performs local training, and returns an update $\Delta_k^t=w_k^{t+1}-w^t$. All $K$ clients participate in every round and the run lasts $T=30$ rounds.
+
+\subsection{Dirichlet Label-Skew Partitioning}
+Heterogeneity is generated by label skew controlled by a concentration parameter $\alpha$. For each class $c$ a vector of proportions is drawn,
+\begin{equation}
+p_c=(p_{c,1},\dots,p_{c,K})\sim\mathrm{Dir}(\alpha\mathbf{1}_K),\label{e:dir}
+\end{equation}
+and client $k$ receives the fraction $p_{c,k}$ of the class-$c$ samples. Small $\alpha$ concentrates each class on few clients; $\alpha\to\infty$ approaches a uniform split. The IID configuration in all tables is a uniform random split of the training set. We use $\alpha\in\{0.1,0.3,0.5\}$ and IID. For the fraud task the same procedure is applied to the binary label, and at $\alpha=0.1$ many clients are left with only 0--2 fraud records (recorded in the fraud-session manifest).
+
+\subsection{Approximate $(\epsilon,\delta)$-DP at the Sample Level}
+A randomized mechanism $\mathcal{M}$ satisfies $(\epsilon,\delta)$-DP \cite{dwork} if for all adjacent datasets $D,D'$ and all measurable sets $S$,
+\begin{equation}
+\Pr[\mathcal{M}(D)\in S]\le e^{\epsilon}\Pr[\mathcal{M}(D')\in S]+\delta.\label{e:dp}
+\end{equation}
+Here adjacency means that $D$ and $D'$ differ in one training sample of one client, and $\mathcal{M}$ is the sequence of updates that client releases over all rounds. This is DP at the sample level, enforced locally at each client, so the guarantee of a sample is determined by the noise level $\sigma$ and the sampling rate and number of steps of its own client. In the main grid the noise multiplier is common to all clients and is calibrated to the median client (Section~\ref{s:rdp}); the guarantee of client $k$ is therefore $\epsilon_k$, which we compute per client in Section~\ref{s:acct}. We call the guarantee \emph{approximate} because the accounting assumes Poisson subsampling whereas the implementation draws shuffled fixed-size batches, and we did not verify that the bound transfers. Operations applied after the noise is added, including sparsification and aggregation, are post-processing and do not weaken the guarantee \cite{dwork}.
+
+\subsection{Threat Model}
+The server is \emph{honest-but-curious}: it follows the protocol but inspects every update it receives and may try to invert gradients to recover client records \cite{zhu}. Because each client adds noise before transmission, the server only sees noisy updates. The adversary is assumed to observe the updates of all $T$ rounds, which is why privacy loss is composed over all local steps. The guarantee does not cover (i) client-level privacy, that is, whether a client participated, (ii) the dataset sizes $n_k$, which are sent in the clear for weighting, (iii) active adversaries that send crafted updates (Section~\ref{s:krum}), and (iv) the effect of local SMOTE on the guarantee (Appendix~\ref{a:smote}).
+
+\section{Method}\label{s:method}
+\subsection{Model: ResNet-10 with GroupNorm}
+All CIFAR-10 runs of the main grid use a ResNet-10 with $d=4{,}903{,}242$ parameters (18.7 MB in 32-bit floats) in which batch normalization is replaced by group normalization. There are two reasons. First, per-sample gradient clipping needs per-sample gradients that do not depend on the other samples in the batch, and batch normalization couples them; Opacus therefore rejects batch normalization layers and recommends group normalization \cite{opacus}. Second, batch statistics degrade under non-IID data \cite{hsieh}. The model is identical in the DP and No-DP arms.
+
+The network has one basic block per stage, which gives ten weighted layers in the main path (the stem, eight convolutions in the four blocks and the linear head). The shortcut convolutions of stages 2--4 are additional. Its 4.9M parameters are dominated by the wide last stages, and each additional parameter adds one noisy coordinate in Eq.~\eqref{e:noisy}, which is why model size matters for the DP results (Section~\ref{s:disc}).
+
+\begin{table}[t]
+\caption{ResNet-10 layout. Every convolution is followed by group normalization with $\min(8,c)$ groups, where $c$ is the channel count.}\label{t:arch}
+\centering\footnotesize
+\begin{tabular}{llcc}
+\toprule
+Stage & Layer & Channels & Stride\\
+\midrule
+Stem & $3{\times}3$ conv, GroupNorm, ReLU & 64 & 1\\
+Stage 1 & 1 basic block (two $3{\times}3$ convs) & 64 & 1\\
+Stage 2 & 1 basic block, $1{\times}1$ shortcut & 128 & 2\\
+Stage 3 & 1 basic block, $1{\times}1$ shortcut & 256 & 2\\
+Stage 4 & 1 basic block, $1{\times}1$ shortcut & 512 & 2\\
+Head & global average pool, linear & 10 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Local DP-SGD}
+Each client trains with DP-SGD \cite{abadi}. For a mini-batch $\mathcal{B}$ of size $B$, per-sample gradients $g_i$ are clipped to L2 norm $C$ and Gaussian noise is added to their sum:
+\begin{align}
+\bar g_i&=g_i\cdot\min\!\Big(1,\frac{C}{\|g_i\|_2}\Big),\label{e:clip}\\
+\tilde g&=\frac1B\Big(\sum_{i\in\mathcal{B}}\bar g_i+\mathcal{N}(0,\sigma^2C^2\mathbf{I}_d)\Big).\label{e:noisy}
+\end{align}
+The noisy gradient $\tilde g$ is passed to the optimizer (AdamW). With $C=1$ and batch size $B=32$ all main-grid DP runs use the same clipping and batch settings, and the noise multiplier $\sigma$ differs only through the accountant.
+
+\subsection{RDP Accounting and Offline $\sigma$ Search}\label{s:rdp}
+Privacy loss is tracked with R\'enyi DP \cite{mironov} as implemented in Opacus \cite{opacus}. For a Gaussian mechanism with noise multiplier $\sigma$ the RDP at order $\lambda$ is $\lambda/(2\sigma^2)$, and Poisson subsampling at rate $q$ amplifies it \cite{abadi}; the accountant evaluates the amplified value numerically. RDP values add over $S_{\mathrm{tot}}$ steps, and the total is converted to $(\epsilon,\delta)$-DP by
+\begin{equation}
+\epsilon(\sigma)=\min_{\lambda>1}\Big[S_{\mathrm{tot}}\,\epsilon_{\mathrm{step}}(\lambda;q,\sigma)-\frac{\ln\delta+\ln\lambda}{\lambda-1}+\ln\frac{\lambda-1}{\lambda}\Big],\label{e:eps}
+\end{equation}
+the conversion used by the Opacus accountant. The classical conversion in \cite{mironov} is looser. For every run the noise multiplier is found once, before training, by a binary search over $\sigma$ so that $\epsilon(\sigma)$ meets the target:
+\begin{equation}
+\sigma^\star=\min\{\sigma:\ \epsilon(\sigma;q,S_{\mathrm{tot}},\delta)\le\epsilon_{\mathrm{target}}\},\label{e:sigma}
+\end{equation}
+with $\epsilon_{\mathrm{target}}=2.0$, $\delta=10^{-5}$, sampling rate $q=B/n_{\mathrm{med}}$ for the median client partition size $n_{\mathrm{med}}$, and $S_{\mathrm{tot}}$ the total number of local DP-SGD steps. Computing $\sigma^\star$ once removes the per-step search overhead. Because one $\sigma^\star$ is shared by all clients while partition sizes differ under skew, $\epsilon_{\mathrm{target}}$ is met by the median client only; other clients have their own $\epsilon_k$ (Section~\ref{s:acct}). The logged values for CIFAR-10 are $\sigma^\star\in\{1.177,\dots,1.274\}$.
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.8\textwidth]{figs/f1_pipeline.pdf}
+\caption{Pipeline of the main grid. Three of the ten clients are drawn. Each client trains locally with DP-SGD (Opacus) on a ResNet-10 with GroupNorm, sparsifies its update with Top-$K$ (10\%), and sends it to the Flower server, which applies weighted-mean aggregation. The noise multiplier $\sigma$ is computed once per run by an offline RDP search and then fixed. Solid arrows: uplink of sparse noisy updates; dashed gray arrows: downlink of the global model; dashed green arrows: precomputed $\sigma$.}\label{fig:pipe}
+\end{figure*}
+
+\subsection{Top-$K$ Sparsification}
+Before upload, each client keeps the $k=\lfloor\rho d\rfloor$ entries of its update with the largest magnitude, $\rho=0.1$, and zeroes the rest:
+\begin{equation}
+\tilde\Delta_k^t=\mathrm{TopK}(\Delta_k^t,k).\label{e:topk}
+\end{equation}
+In the main grid no error feedback is used, so dropped entries are discarded rather than carried to the next round. Sparsification is post-processing of the noisy update and leaves the DP guarantee unchanged \cite{dwork}. The communication effect is given in Section~\ref{s:comm}; Section~\ref{s:follow} adds a measured comparison with and without error feedback.
+
+\subsection{Privacy Analysis of the Pipeline}
+The release of one client is the sequence of its sparse updates $\tilde\Delta_k^1,\dots,\tilde\Delta_k^T$. Each local DP-SGD step is a subsampled Gaussian mechanism applied to the client's data. By composition, the privacy loss of all $S_{\mathrm{tot}}$ steps is bounded by the RDP sum in Eq.~\eqref{e:eps}, regardless of how many rounds these steps are spread over. The model $w^t$ that a client receives at the start of a round is itself a function of the other clients' noisy releases and of the client's own earlier releases, so it is covered by the same composition argument and is not a separate leak. Top-$K$ selection and weighted averaging take only released values as input and are post-processing \cite{dwork}. Three points limit the statement. (i) The selection of the Top-$K$ coordinates depends on the noisy update only, which is why it is free, but it also means that the coordinates kept are chosen largely by noise when the noise dominates the signal (Section~\ref{s:disc}). (ii) The weights $n_k$ are released without noise. (iii) The statement concerns one sample of one client; it says nothing about the participation of a client, and the privacy of a sample that is replicated by SMOTE is weaker (Appendix~\ref{a:smote}).
+
+\subsection{Design Choices and Their Rationale}
+We list the choices that matter for reading the results, together with the reason for each. \emph{Weighted mean, not Krum:} the study targets honest-but-curious clients, and the one measured use of Krum under skew harmed fraud detection (Appendix~\ref{a:fraudorig}). \emph{Local DP-SGD, not server-side noise:} noise is added before any data-dependent quantity leaves the client, which matches the threat model without trusting the server. \emph{Offline $\sigma$ search:} it fixes the noise level before training, so all clients in a run use one $\sigma$ and the accounting does not depend on the training trajectory. \emph{Fixed local steps per round:} each client trains for the number of mini-batches its partition allows, so clients with larger partitions take more steps, an effect related to the objective inconsistency analysed in \cite{wang}. \emph{No error feedback:} it keeps the clients stateless, which is convenient in a simulation with fresh optimizers each round, at the cost of discarding the 90\% of the update that Top-$K$ drops.
+
+\subsection{Aggregation and Algorithm}
+The server forms the weighted mean of the received sparse updates,
+\begin{equation}
+w^{t+1}=w^t+\sum_{k=1}^{K}\frac{n_k}{n}\tilde\Delta_k^t,\label{e:agg}
+\end{equation}
+which is FedAvg with sparse deltas. Algorithm~\ref{alg:main} summarizes one run.
+
+\begin{algorithm}[t]
+\caption{DP-FedAvg with Top-$K$ (one run)}\label{alg:main}
+\begin{algorithmic}[1]
+\Require $K$ clients, rounds $T$, local epochs $E$, batch size $B$, clip $C$, target $(\epsilon,\delta)$, ratio $\rho$
+\Ensure Global model $w^T$
+\State Compute $\sigma^\star$ by Eq.~\eqref{e:sigma} (once, offline)
+\State Initialize $w^0$
+\For{$t=0,\dots,T-1$}
+ \For{each client $k$ in parallel}
+  \State $w\gets w^t$
+  \For{$E$ local epochs and each mini-batch $\mathcal{B}$}
+   \State Compute $\tilde g$ by Eqs.~\eqref{e:clip} and~\eqref{e:noisy}; take an AdamW step
+  \EndFor
+  \State $\tilde\Delta_k^t\gets\mathrm{TopK}(w-w^t,\lfloor\rho d\rfloor)$; send $(\tilde\Delta_k^t,n_k)$
+ \EndFor
+ \State $w^{t+1}\gets w^t+\sum_k\frac{n_k}{n}\tilde\Delta_k^t$
+\EndFor
+\State \Return $w^T$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Robust Aggregation (Krum)}\label{s:krum}
+Krum \cite{krum} is a candidate aggregator when some clients may submit arbitrary updates. With $n$ clients of which at most $f$ are faulty, each update is scored by the sum of squared distances to its $n-f-2$ nearest neighbours,
+\begin{align}
+d_{i,j}&=\|\tilde\Delta_i-\tilde\Delta_j\|_2^2,\label{e:krumd}\\
+s_i&=\sum_{j\in\mathrm{closest}(i,\,n-f-2)}d_{i,j},\label{e:krums}
+\end{align}
+and the update with the smallest $s_i$ is selected. The rule requires $n\ge2f+3$, so with $n=10$ clients it tolerates at most $f=3$ faulty clients. Per-sample clipping bounds the influence of one training sample but not the norm of an update that a malicious client constructs directly, so clipping is not a defence against Byzantine clients. The main grid uses the weighted mean of Eq.~\eqref{e:agg}, not Krum. We make no claim about how DP noise interacts with Krum. One measured effect of Krum under label skew is given in Appendix~\ref{a:fraudorig}, and a small directional run with 1--2 seeds in Section~\ref{s:follow}.
+
+\section{Experimental Setup}\label{s:setup}
+\textbf{CIFAR-10.} We use CIFAR-10 \cite{cifar} with the standard training and test split. Training images use random crop (padding 4) and horizontal flip; all images are normalized with the per-channel dataset mean and standard deviation. The 10 clients receive Dirichlet label-skew partitions (Eq.~\eqref{e:dir}) for $\alpha\in\{0.1,0.3,0.5\}$ or a uniform random split (IID). The grid has 4 skew settings $\times$ 2 privacy settings $\times$ 5 seeds (42--46), i.e.\ 40 federated runs. Accuracy is measured on the CIFAR-10 test set after round 30. The centralized reference trains the same ResNet-10 on the pooled data for 50 epochs (AdamW, cosine schedule, batch size 128, 5 seeds).
+
+\textbf{Credit-card fraud.} We use the Kaggle credit-card fraud data, a standard imbalanced benchmark \cite{dalpozzolo}. Rows are shuffled with a fixed seed and split 80/20 into a training pool and a global test set; a RobustScaler is fitted on the training pool. Each client applies local SMOTE (target minority ratio 0.1) to its own partition (Appendix~\ref{a:smote}). The model is an MLP with layers $30\to128\to64\to1$, LayerNorm and dropout 0.3 (12,673 parameters, counted from the layer sizes), trained with a positive-class weight of 50 in the binary cross-entropy loss. Dirichlet partitioning is applied to the binary label (Eq.~\eqref{e:dir}). Clients with fewer than $B$ samples after partitioning are skipped. The fraud grid of this section is run at $\epsilon=2.0$ only: $\alpha\in\{0.1,0.3,\text{IID}\}$ with five seeds each and $\alpha=0.5$ with one seed (seed 42), plus a centralized MLP (20 epochs, batch size 256, 5 seeds). No non-private federated fraud run was completed in this grid; Section~\ref{s:follow} adds one in a separate pipeline.
+
+\textbf{Data availability.} CIFAR-10 and the Kaggle credit-card fraud data are public. The run configuration is given in Appendices~\ref{a:repro} and~\ref{a:follow}; we make no statement about code release in this version.
+
+\textbf{Metrics.} For CIFAR-10 we report test accuracy (mean $\pm$ sample standard deviation over seeds). For fraud we report AUROC, AUPRC (average precision), F1 at the fixed threshold 0.5, and the best F1 over all thresholds. The best-threshold F1 is chosen on the test set itself and is therefore an optimistic oracle value, useful to separate ranking quality from calibration but not an estimate of deployable performance.
+
+\textbf{Evaluation protocol.} Every federated run starts from a fresh model initialization seeded by the run seed, partitions the training data with that seed (Appendix~\ref{a:part}), trains for 30 rounds and evaluates the global model once on the full held-out set after the last round; we do not select the best round and we do not use a validation set for CIFAR-10 in the main grid. Each client creates a new optimizer in every round (AdamW state is not carried across rounds), and each client's local seed depends on the run seed, the client index and the round. In the DP arm the privacy engine wraps the model, optimizer and loader of one client for one round. In the No-DP arm no privacy engine is used and mixed-precision training is enabled. The centralized reference uses the same architecture without partitioning, noise or Top-$K$, and is evaluated at the end of training.
+
+\textbf{Comparison structure.} The study compares (i) skew levels within an arm, (ii) the DP and No-DP arms within a skew level, and (iii) federated and centralized training. Comparison (i) in the No-DP arm is clean apart from the partition itself. Comparison (ii) is confounded by the local-epoch difference and by mixed precision (Section~\ref{s:threats}). Comparison (iii) mixes federation, Top-$K$ and the different training length. We keep these limits in view when we word each finding.
+
+\textbf{Compute.} The fraud session ran on a single Tesla T4 GPU with PyTorch 2.10, and each fraud run took between 1,488.1 and 1,665.0 s. The CIFAR-10 runs used the same code base and the same package versions on a single GPU; we did not retain per-run timings for them in the supplied files.
+
+\textbf{Implementation.} Simulation uses Flower \cite{flower}; DP-SGD and RDP accounting use Opacus \cite{opacus} 1.6.0, in PyTorch on a single GPU. Table~\ref{t:hp} lists the settings; the full configuration is in Appendix~\ref{a:repro}.
+
+\begin{table}[t]
+\caption{Hyperparameters of the main grid (CIFAR-10 unless stated).}\label{t:hp}
+\centering\footnotesize
+\begin{tabular}{p{3.6cm}p{4.4cm}}
+\toprule
+Setting & Value\\
+\midrule
+Clients / participation / rounds & 10 / 100\% / 30\\
+Seeds & 42--46\\
+Model (parameters) & ResNet-10, GroupNorm (4,903,242)\\
+Optimizer & AdamW, lr $10^{-3}$, weight decay $10^{-4}$\\
+Batch size $B$ & 32\\
+Local epochs & 1 (DP arm), 2 (No-DP arm)\\
+Clip $C$ / $\delta$ / target $\epsilon$ (median) & 1.0 / $10^{-5}$ / 2.0\\
+Accountant & Opacus RDP, offline $\sigma$ search\\
+Top-$K$ ratio $\rho$ & 0.1, no error feedback\\
+Aggregation & weighted mean (FedAvg)\\
+Mixed precision & No-DP and centralized arms only\\
+Fraud MLP: lr / $B$ / local epochs (DP) & $10^{-3}$ / 32 / 1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{CIFAR-10 test accuracy (\%), mean $\pm$ std over 5 seeds (42--46), 10 clients, 30 rounds. DP column: noise calibrated to approximate $(2.0,10^{-5})$-DP at sample level for the median client; per-client $\epsilon$ is in Table~\ref{t:pc}. The two federated arms differ in local epochs (1 vs 2).}\label{t:acc}
+\centering\footnotesize
+\begin{tabular}{lcc}
+\toprule
+$\alpha$ & No DP & $\epsilon=2.0$\\
+\midrule
+0.1 & $45.31\pm7.94$ & $19.81\pm1.48$\\
+0.3 & $53.30\pm5.97$ & $20.74\pm1.06$\\
+0.5 & $59.17\pm5.24$ & $22.18\pm2.26$\\
+IID & $70.06\pm0.66$ & $24.24\pm0.71$\\
+\midrule
+Centralized & \multicolumn{2}{c}{$89.19\pm0.29$}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering\FigB{\columnwidth}
+\caption{CIFAR-10 test accuracy for No-DP and $\epsilon=2.0$ across four skew levels. Markers show the mean over 5 seeds (42--46); error bars are $\pm1$ sample standard deviation. Dashed lines mark the centralized reference (89.19\%) and the 10\% chance level.}\label{fig:acc}
+\end{figure}
+
+\begin{table}[t]
+\caption{DP cost at $\epsilon=2.0$: mean No-DP accuracy minus mean DP accuracy from Table~\ref{t:acc}, in percentage points.}\label{t:cost}
+\centering\footnotesize
+\begin{tabular}{lccc}
+\toprule
+$\alpha$ & No DP (\%) & $\epsilon=2.0$ (\%) & DP cost (pp)\\
+\midrule
+0.1 & 45.31 & 19.81 & 25.5\\
+0.3 & 53.30 & 20.74 & 32.6\\
+0.5 & 59.17 & 22.18 & 37.0\\
+IID & 70.06 & 24.24 & 45.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results}\label{s:results}
+All numbers are measured. Unless noted, $\pm$ is the sample standard deviation over five seeds.
+
+\subsection{Accuracy Across Skew and Privacy}
+Table~\ref{t:acc} and Fig.~\ref{fig:acc} give the main grid. Without DP, accuracy falls monotonically with skew, from 70.06\% (IID) to 45.31\% ($\alpha=0.1$), a loss of 24.8 pp, and the seed variance grows from a standard deviation of 0.66 to 7.94; at $\alpha=0.1$ the five seeds span 36.0--55.0\%. Welch tests on these summary statistics (Appendix~\ref{a:stats}) give $p=0.002$ for IID versus $\alpha=0.1$ without DP (uncorrected, $n=5$ per cell). Even IID federated training without DP is 19.1 pp below the centralized reference of 89.19\%. Part of this gap may come from Top-$K$ without error feedback and from the limited number of rounds, but the grid does not separate these causes.
+
+\subsection{Cost of DP and the Floor Effect}
+With noise calibrated to $\epsilon=2.0$ (median client; Section~\ref{s:acct}) every split ends between 19.81\% and 24.24\%, close to the 10\% chance level (Table~\ref{t:acc}). The DP cost, defined as No-DP minus DP accuracy, is 25.5, 32.6, 37.0 and 45.8 pp for $\alpha=0.1$, 0.3, 0.5 and IID (Table~\ref{t:cost}, Fig.~\ref{fig:cost}); the IID cost is $1.8\times$ the $\alpha=0.1$ cost. Because DP accuracy is nearly constant and bounded below by chance, the cost is bounded by the non-private accuracy minus roughly 20--24\%, and the ordering of costs simply follows the ordering of non-private accuracy. We therefore read this result as a \emph{floor effect}. It does not show that DP is less harmful under skew, and it does not show a skew $\times$ noise interaction: with all DP runs near the floor, an interaction cannot be detected. In addition, the DP arm uses one local epoch and the No-DP arm two, so part of the measured cost is confounded with fewer local updates (Section~\ref{s:threats}). Section~\ref{s:follow} adds runs above the floor.
+
+\begin{figure}[t]
+\centering\FigC{0.95\columnwidth}
+\caption{DP cost (No-DP minus $\epsilon=2.0$ accuracy, pp) from the means in Table~\ref{t:cost}, 5 seeds per cell. The bars show differences of means and carry no error bars; the per-cell standard deviations are in Table~\ref{t:acc}.}\label{fig:cost}
+\end{figure}
+
+\subsection{Privacy Accounting}\label{s:acct}
+The noise multipliers found by the offline search (Eq.~\eqref{e:sigma}) and logged for the $\alpha=0.1$ and IID runs were $\sigma^\star=1.177$--1.274. For $\alpha=0.3$ and 0.5 the logs were not available to us, and the values 1.167--1.265 and 1.199--1.274 in Table~\ref{t:pc} come from the same reconstruction.
+
+\textbf{Per-client accounting.} The training code logged only the configured target, so we rebuilt the accounting offline. The Dirichlet partition is a deterministic function of the seed and the class counts, so we regenerated every client's dataset size $n_k$ with the same random-number calls as the code. This reproduces the logged noise multipliers of the $\alpha=0.1$ runs (1.230, 1.265, 1.226, 1.274, 1.177) and the IID run (1.184) to three decimals, and the logged steps per round (139, 129, 141, 127, 157 and 156), which supports the reconstruction. We then computed for each client $k$ the RDP $\epsilon_k$ at round 30 with the shared $\sigma^\star$, sampling rate $q_k=B/n_k$ and $S_k=30\lfloor n_k/B\rfloor$ local steps (one local epoch, Table~\ref{t:hp}), using the Opacus RDP routines. The median client reaches $\epsilon=1.9900$--1.9999 (Table~\ref{t:pc}), consistent with the target. The other clients do not: because a batch is a larger fraction of a small client's data, smaller clients obtain weaker guarantees (Fig.~\ref{fig:acct}b). Under $\alpha=0.1$ the largest per-client $\epsilon$ is 2.89--9.71 over the five seeds (the 9.71 case is a client with 252 samples), and four to six of ten clients exceed 2.0; at IID all clients have $\epsilon=1.996$. Hence the accuracy results at ``$\epsilon=2.0$'' belong to a setting whose guarantee is $\epsilon=2.0$ for the median client and up to 9.71 for the weakest client, and the DP columns should be read as noise level $\sigma^\star$, not as a uniform $\epsilon=2.0$ guarantee. We did not rerun training with client-specific noise.
+
+After round 1 the median-client budget is 0.62--0.72 (Fig.~\ref{fig:acct}a). This accounting still treats shuffled fixed-size batches as Poisson sampling, and we did not verify that the resulting bound holds for the actual sampler.
+
+\begin{table}[t]
+\caption{Per-client privacy accounting at round 30, from partitions regenerated from the training code (five seeds per $\alpha$, 10 clients each). $\epsilon$ is the RDP-based $(\epsilon,10^{-5})$ value for the shared $\sigma^\star$; ranges are over seeds. Poisson sampling is assumed. The last column is the number of clients with $\epsilon>2.0$.}\label{t:pc}
+\centering\scriptsize
+\begin{tabular}{lccccc}
+\toprule
+$\alpha$ & $\sigma^\star$ & Median client & Min client & Max client & $>2.0$\\
+\midrule
+0.1 & 1.177--1.274 & 1.9941--1.9994 & 0.86--1.28 & 2.89--9.71 & 4--6\\
+0.3 & 1.167--1.265 & 1.9900--1.9976 & 1.17--1.60 & 2.77--4.63 & 5\\
+0.5 & 1.199--1.274 & 1.9927--1.9999 & 1.17--1.60 & 2.44--3.28 & 5\\
+IID & 1.184 & 1.9957 & 1.996 & 1.996 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{A bound without sampling amplification.} The actual loader shuffles the client's data once per local epoch and forms fixed-size batches (the last incomplete batch is dropped), so each sample enters exactly one batch per epoch. Consider substitution adjacency with a data-independent shuffle: replacing one sample leaves the batch composition unchanged and changes one clipped batch sum by at most $2C$, while the noise has standard deviation $\sigma C$. Each local epoch is then one Gaussian mechanism with effective noise multiplier $\sigma/2$, steps in which the sample is absent are post-processing, and 30 rounds of one epoch compose to 30 such mechanisms. The Opacus RDP routines give $\epsilon\approx87.2$ ($\sigma=1.167$) down to $\epsilon\approx76.6$ ($\sigma=1.274$) at $\delta=10^{-5}$, the same for every client (Appendix~\ref{a:rdp}). This is a valid but loose bound for the implemented sampler (the gap between sampling schemes is documented in \cite{chua24,lebeda}), and the Poisson value of Table~\ref{t:pc} is an optimistic figure for it; we cannot say where the true guarantee lies between them. The accuracy results are therefore not evidence of a utility cost at an established $\epsilon=2.0$.
+
+\begin{figure*}[t]
+\centering\FigD{0.9\textwidth}
+\caption{Privacy accounting from regenerated partitions (Opacus RDP, $\delta=10^{-5}$, Poisson sampling assumed). (a) Cumulative $\epsilon$ of the median client for the five $\alpha=0.1$ runs (seeds 42--46) and the IID run, using the logged $\sigma$ and sampling rate $B/n_{\mathrm{med}}$. (b) Per-client $\epsilon$ at round 30 against client size $n_k$ (log scale): one point per client (10 clients $\times$ 5 seeds per $\alpha$). The dotted line marks $\epsilon=2.0$. No error bars.}\label{fig:acct}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Privacy status of each DP experiment. ``Valid accounting'' means that the sampler used in training is the sampler assumed by the accountant. All guarantees are approximate, sample-level $(\epsilon,10^{-5})$-DP against an honest-but-curious server; none covers the validation-based selection of recipes or the sizes $n_k$ sent in the clear.}\label{t:pstatus}
+\centering\footnotesize
+\begin{tabular}{p{3.6cm}p{2.9cm}p{2.5cm}p{1.6cm}p{5.2cm}}
+\toprule
+Experiment & Sampler in training & Noise multiplier & Valid accounting & Status of the $\epsilon$ claim\\
+\midrule
+Main grid, CIFAR-10 ResNet-10 (Table~\ref{t:acc}) & Shuffled fixed-size batches & One $\sigma^\star$, median client & No & $\epsilon=2.0$ only for the median client and only under a Poisson assumption; up to 9.71 for small clients; $\epsilon\approx77$--87 without amplification. \textbf{Not established.}\\
+Main grid, fraud (Appendix~\ref{a:fraudorig}) & Shuffled fixed-size batches, local SMOTE & One $\sigma^\star$, median client & No & Not DP-valid (SMOTE outside the accountant; sampler mismatch).\\
+Follow-up fraud and small CNN (Section~\ref{s:follow}) & Poisson & Per client & Yes & Target $\epsilon$ met per client by construction. Recipe selected on validation data, not charged.\\
+Matched-epoch ResNet-10 (Section~\ref{s:fix}) & Poisson & Per client & Yes & Every client at $\epsilon=2$, 8 or 16 (to within $10^{-13}$) in every DP run; reduced setting (10,000 images, 20 rounds).\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Fraud Detection}\label{s:fraudmain}
+The primary fraud evidence is the no-SMOTE, validation-frozen follow-up pipeline of Section~\ref{s:follow} (Tables~\ref{t:base} and~\ref{t:fdp}). In it, the centralized MLP reaches AUPRC 0.791 and non-private FedAvg at IID 0.736; DP at $\epsilon=2$ costs 15.8\% of AUPRC at IID, and the pipeline collapses to chance in 3 of 5 runs at $\alpha=0.5$ and 4 of 5 at $\alpha=0.1$. Its privacy assumptions are those of Section~\ref{s:follow}: Poisson sampling with a per-client $\sigma$, no data augmentation outside the accountant, and a threshold frozen on validation data.
+
+The original main-grid fraud pipeline (local SMOTE, shuffled batches, a median-client $\sigma$, a test-set threshold) is reported in Appendix~\ref{a:fraudorig} for completeness and is \emph{not} DP-valid: its $\epsilon=2.0$ is not established, and its best-threshold F1 is an optimistic oracle. Its one robust observation is that the fixed-threshold F1 advantage of FL+DP over the centralized model is a calibration artifact, while rank metrics (AUROC 0.966--0.973 against 0.982) are close.
+
+\subsection{Communication Cost}\label{s:comm}
+A dense float32 update has $4{,}903{,}242\times4=19{,}612{,}968$ bytes (18.7 MB, MB $=2^{20}$ B). Top-$K$ with $\rho=0.1$ keeps 490,324 entries, each sent as a 4-byte value and a 4-byte index: 3,922,592 bytes (3.74 MB), a factor of 5. Over 300 client-rounds (10 clients, 30 rounds) this is 5.88 GB dense versus 1.18 GB sparse (decimal GB). These are theoretical payload sizes computed from the parameter count, not measured network traffic (Appendix~\ref{a:comm}). Section~\ref{s:follow} reports measured payloads for the two smaller models of the follow-up.
+
+\subsection{Controlled Follow-up Experiments}\label{s:follow}
+\textbf{Why a second pipeline.} The main grid leaves four things open: fraud has no non-private federated baseline, the threshold for F1 is chosen on the test set, DP cost cannot be read above the floor, and Top-$K$ was never compared with dense updates. We therefore ran 214 further runs (3.00 h, one Tesla T4, no divergence) in a separate single-process code base (not Flower) that uses Opacus with \emph{per-client} noise multipliers and true Poisson sampling. To fit the quota, these runs use a small CNN (114,186 parameters) on a 10,000-image CIFAR-10 training subset (10 clients, 20 rounds) and a fraud MLP (12,289 parameters; 30 rounds without DP, 15 with DP) without SMOTE, with validation and test sets of fraud prevalence 0.173\%. The fraud DP recipe is fixed: SGD (lr 0.1), $B=256$, class weight 20 applied \emph{after} clipping, chosen on validation AUPRC at $\alpha=0.3$, $\epsilon=2$ (validation 0.617), not re-selected for other settings and not charged to $\epsilon$. ``No-DP matched'' uses the same SGD and batch size with the class weight inside the loss. ``Noise off'' runs the whole DP pipeline (per-sample gradients, random batches, post-clip class weight, clip at 1) without noise; it is not clipping alone, because only 0.35--0.58\% of per-sample gradients were clipped. The primary fraud metric is test AUPRC (chance 0.0017); a run is \emph{collapsed} if AUPRC $<0.01$. Absolute values are not comparable with Tables~\ref{t:acc}--\ref{t:fraud}, because model, data size, optimizer, batch size and SMOTE all differ (Appendix~\ref{a:follow}).
+
+\textbf{Baselines (3 seeds).} Table~\ref{t:base} shows that federation beats training alone on CIFAR at every $\alpha$ (Holm-adjusted $p$ between 0.015 and 0.036) and on fraud at IID ($p=0.024$) and $\alpha=0.5$ ($p=0.010$); at $\alpha=1.0$ and 0.1 the fraud interval includes zero. IID FedAvg is 9.6\% below centralized on CIFAR (0.612 vs 0.677) and 7.2\% on fraud (0.736 vs 0.791), computed from the table values.
+
+\begin{table}[t]
+\caption{Follow-up baselines, 3 seeds. CIFAR: small-CNN accuracy; fraud: AUPRC. Centralized: CIFAR $0.677\pm0.004$; fraud AUPRC $0.791\pm0.003$ (AUROC 0.938, F1 at the validation threshold 0.783).}\label{t:base}
+\centering\footnotesize
+\begin{tabular}{llcccc}
+\toprule
+Task & Method & IID & 1.0 & 0.5 & 0.1\\
+\midrule
+\multirow{2}{*}{CIFAR} & FedAvg & .612 & .485 & .527 & .323\\
+ & Local-only & .498 & .380 & .349 & .214\\
+\midrule
+\multirow{2}{*}{Fraud} & FedAvg & .736 & .532 & .591 & .185\\
+ & Local-only & .665 & .334 & .374 & .131\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Fraud with DP collapses under skew.} Table~\ref{t:fdp} and Fig.~\ref{fig:fdp} give the result. At IID the pipeline works: $\epsilon=2$ costs 15.8\% of AUPRC against the matched non-private model (paired difference 0.109, 95\% CI 0.094--0.123, Holm $p=0.0003$), and $\epsilon=0.5$ costs 57\% (Holm $p=0.038$). Under skew the picture changes: the cost at $\epsilon=2$ is 83.5\% at $\alpha=0.5$ and 98.6\% at $\alpha=0.1$. These runs are bimodal (some seeds reach 0.35--0.58, others stay at chance), so we quote collapse counts rather than intervals. The noise-off pipeline collapses too (2 of 5 at $\alpha=0.5$, 5 of 5 at $\alpha=0.1$), so noise is not the sole cause. We do not claim that the fraud DP cost grows with skew: the skewed DP models are collapsed, so there is no cost trend to read. At $\alpha=0.1$ the order $\epsilon=0.5>\epsilon=2>$ noise-off is a floor effect among collapsed runs. The target of an $\epsilon=2$ cost below 4\% is not met in any setting.
+
+\begin{table*}[t]
+\caption{Follow-up fraud DP: test AUPRC, mean over seeds ($n=5$ at IID, 0.5, 0.1; $n=3$ at 1.0, 0.3). Collapsed = AUPRC $<0.01$, counted out of $n$. $\epsilon=0.5$ was run at IID, 0.5 and 0.1 only.}\label{t:fdp}
+\centering\footnotesize
+\begin{tabular}{lccccc}
+\toprule
+$\alpha$ & No-DP matched & Noise off & $\epsilon=2$ & $\epsilon=0.5$ & Collapsed (noise off / $\epsilon=2$ / $\epsilon=0.5$)\\
+\midrule
+IID & 0.686 & 0.616 & 0.577 & 0.294 & 0/5, 0/5, 0/5\\
+1.0 & 0.652 & 0.190 & 0.134 & -- & 2/3, 1/3, --\\
+0.5 & 0.653 & 0.306 & 0.108 & 0.005 & 2/5, 3/5, 4/5\\
+0.3 & 0.648 & 0.195 & 0.150 & -- & 2/3, 2/3, --\\
+0.1 & 0.572 & 0.001 & 0.008 & 0.039 & 5/5, 4/5, 4/5\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.88\textwidth]{figs/f2_fraud_dp.pdf}
+\caption{Follow-up fraud under DP (Table~\ref{t:fdp}). Dots are single seeds and bars are means. (a)~Test AUPRC; (b)~test AUROC (below 0.5 means fraud is ranked lower than non-fraud). Skewed settings are bimodal.}\label{fig:fdp}
+\end{figure*}
+
+\textbf{Diagnosis (seed 42).} With $\alpha=0.1$ the clients hold $[24,0,0,0,34,0,0,0,0,286]$ fraud rows (7 of 10 have none); with $\alpha=1.0$ they hold $[0,0,0,282,0,24,12,19,7,0]$ (5 of 10 have none). An average batch of 256 holds 0.46--0.72 fraud rows. The non-private model starts to learn at round 5 ($\alpha=0.1$: AUPRC 0.062, then 0.30) and round 3 ($\alpha=1.0$); the noise-off and $\epsilon=2$ models stay at 0.001 for all 15 rounds, and at $\epsilon=2$ the signal-to-noise ratio is about 0.004. An AUROC below 0.5 is the signature of a model stuck predicting ``normal'' at saturated scores; the same scoring code gives AUROC 0.84--0.91 for the non-private model. Our leading hypothesis, not tested, is that with 5--7 zero-fraud clients and under one fraud row per batch the weighted DP pipeline falls into an ``everything is normal'' state it never leaves. We tested one repair: FedProx with $\mu=0.1$ or $1.0$ at $\epsilon=2$ (3 seeds, no extra privacy cost). At $\alpha=0.5$ plain DP gives 0.179, $\mu=0.1$ gives 0.186 ($p=0.97$) and $\mu=1.0$ gives 0.001 (all three collapsed); at $\alpha=0.1$ plain DP gives 0.012 and both $\mu$ give 0.0009. The hypothesis that FedProx rescues this recipe is rejected; the collapse is diagnosed, not fixed.
+
+\textbf{FedAvg versus FedProx without DP.} Table~\ref{t:prox} and Fig.~\ref{fig:prox} show that FedProx ($\mu=0.1$) raises the mean under skew on both tasks. After Holm correction only two of eight comparisons stay significant: CIFAR at $\alpha=1.0$ (FedProx better) and fraud at IID (FedAvg better, FedProx costs about 4 points). The fraud gains under skew rest on large spread; for example FedAvg at $\alpha=0.5$ ranges from 0.04 to 0.69 across seeds.
+
+\begin{table}[t]
+\caption{FedAvg vs FedProx ($\mu=0.1$) without DP; Holm-adjusted $p$ within each task. Fraud: AUPRC, 5 seeds; CIFAR: accuracy, 3 seeds.}\label{t:prox}
+\centering\footnotesize
+\begin{tabular}{llccc}
+\toprule
+Task & $\alpha$ & FedAvg & FedProx & Holm $p$\\
+\midrule
+\multirow{4}{*}{Fraud} & IID & .734 & .692 & .0002 (FedAvg)\\
+ & 1.0 & .581 & .669 & .136\\
+ & 0.5 & .455 & .623 & .136\\
+ & 0.1 & .113 & .313 & .059\\
+\midrule
+\multirow{4}{*}{CIFAR} & IID & .612 & .609 & .185\\
+ & 1.0 & .485 & .540 & .019 (FedProx)\\
+ & 0.5 & .527 & .547 & .185\\
+ & 0.1 & .323 & .382 & .089\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=0.8\textwidth]{figs/f3_fedprox.pdf}
+\caption{FedAvg and FedProx ($\mu=0.1$) without DP in the follow-up pipeline. (a)~Fraud AUPRC, 5 seeds; (b)~CIFAR-10 accuracy, 3 seeds. Dots are seeds; bars are means.}\label{fig:prox}
+\end{figure*}
+
+\textbf{CIFAR-10 with DP above the floor (2 seeds, no inference).} The small CNN trained with SGD stays well above chance at larger $\epsilon$ (Table~\ref{t:sgd}). At $\epsilon=8$ the absolute cost is 14.4, 10.2 and 8.9 points at IID, $\alpha=0.5$ and $0.1$, and the relative cost is about 26\%, 20\% and 22\%. It does not grow with skew, because the non-private baseline falls as well. Most of the loss appears between the non-private model and the noise-off pipeline (3--9 points), not between noise-off and $\epsilon=128$ (1.4--2.4 points); since ``noise off'' is the whole DP pipeline without noise, this does not show that clipping is the cause. With two seeds per cell this is directional evidence only; it is consistent with, but does not prove, the absence of a skew $\times$ noise interaction. An earlier partial run indicated that AdamW amplifies DP noise on CIFAR (about 19 points lost relative to noise-off at $\epsilon=128$, against about 1 point with SGD); that run did not finish.
+
+\begin{table}[t]
+\caption{Follow-up CIFAR-10 with DP and SGD (small CNN), test accuracy, 2 seeds per cell (means only).}\label{t:sgd}
+\centering\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+$\alpha$ & No DP & Noise off & $\epsilon=128$ & $\epsilon=8$\\
+\midrule
+IID & .548 & .460 & .446 & .404\\
+0.5 & .500 & .455 & .437 & .398\\
+0.1 & .400 & .371 & .348 & .311\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Measured communication and error feedback.} Table~\ref{t:comm2} gives measured upload per client (8 bytes per kept entry). On CIFAR (3 seeds) dense FedAvg reaches 0.526; Top-$K$ at 10\% without error feedback reaches 0.223 and with error feedback 0.490, at 25\% 0.421 and 0.522, and at 1\% 0.296 and 0.330. These five CIFAR contrasts against dense are the only ones of 193 that stay significant after Holm correction (adjusted $p$ 0.019--0.036). On fraud without DP, error feedback also helps (10\%: 0.505 with, 0.202 without; dense 0.452) but the spread across seeds is very large. This supports, for the small CNN, the suspicion that Top-$K$ without error feedback lowers the main-grid accuracy; the reduced ResNet-10 check of Section~\ref{s:fix} measures it there (three seeds).
+
+\begin{table}[t]
+\caption{Upload per client. Small CNN and fraud MLP are measured; ResNet-10 is calculated (not measured).}\label{t:comm2}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Model & Dense/round & Dense total & Top-$K$ 10\%/round\\
+\midrule
+Small CNN (114,186) & 0.457 MB & 9.13 MB/20 r. & 0.091 MB\\
+Fraud MLP (12,289) & 0.049 MB & 1.47 MB/30 r. & 0.0098 MB\\
+ResNet-10 & 18.7 MB$^\ast$ & -- & 3.74 MB$^\ast$\\
+\bottomrule
+\end{tabular}
+
+\smallskip{\footnotesize $^\ast$calculated, with MB $=2^{20}$ B as in Section~\ref{s:comm}; the measured rows use decimal MB.}
+\end{table}
+
+\textbf{Directional runs (1--2 seeds; no robustness claim).} With $f=2$ of 10 clients sending sign-flip, Gaussian or scaling updates, the coordinate-wise median is steadiest without DP (0.60--0.65 AUPRC under every attack), while Krum scores about 0 even with no attack. With DP at $\epsilon=2$ the plain mean collapses under sign-flip and Gaussian attacks (0.002 and 0.0015), the trimmed mean collapses under sign-flip, and Multi-Krum holds (0.44--0.55). Multi-Krum told the wrong number of attackers fails (assumed $f$ of 0 or 1 is at chance; $f=3$ gives 0.604 with one seed). Krum scores about 0 in one block but 0.49--0.62 in the $f=3$ block, which the log does not explain; neither Krum figure should be cited. The near-zero Krum score without attack is consistent with the observation of Appendix~\ref{a:fraudorig} but is not a controlled test of it.
+We also found no breakpoint at $\alpha<0.05$ (CIFAR falls gently from 0.44 at $\alpha=0.3$ to 0.27 at $\alpha=0.02$; fraud AUPRC falls 0.45, 0.19, 0.10, 0.001 for $\alpha=0.3$, 0.1, 0.05, 0.02 with wide spread) and no explosion for $\sigma>0.15$; 74 of 84 breakpoint runs finished. A local-epoch ablation (24 of 126 runs, one seed) on CIFAR at $\alpha=0.1$ gives FedAvg 0.19, 0.43, 0.45 and FedProx 0.36, 0.51, 0.49 for $E=1,5,20$; fraud at $\alpha=0.1$ stays at 0.001 for every $E$.
+
+\subsection{Matched-Epoch ResNet-10 Check with Poisson Sampling}\label{s:fix}
+\textbf{Purpose.} Two weaknesses of the main grid concern its central comparison: the DP arm trains one local epoch and the No-DP arm two, and the privacy accounting assumes Poisson sampling that the loader does not implement (Section~\ref{s:acct}). We therefore ran a reduced check on the \emph{same} ResNet-10 (4,903,242 parameters, GroupNorm, AdamW $10^{-3}$, $B=32$, $C=1$, $\delta=10^{-5}$, 10 clients) with (i) one and two local epochs in \emph{both} arms, (ii) true Poisson sampling with a per-client $\sigma$ calibrated to each client's own sampling rate and number of steps, so that every client meets its target $\epsilon$, (iii) $\epsilon\in\{2,8,16\}$, and (iv) Top-$K$ at 10\% with and without error feedback in the non-private arm. It is a separate code path and a reduced setting: a 10,000-image training subset, 20 rounds, no augmentation, dense updates in all other arms and full precision. Its absolute accuracies must not be compared with Table~\ref{t:acc}; only its contrasts are informative.
+
+\textbf{Completeness.} The check was run in two notebook cells on a Tesla T4: 17 runs in the first (1.51 h) and all 49 planned runs of the second (3.89 h), 66 runs in total. Cells have 5 seeds (42--46) for the key arms (No-DP $E=1,2$; DP $\epsilon=2$, $E=1$), 3 seeds (42--44) for the other arms, and 1 seed for the hyperparameter sweep. Every run finished and every logged accuracy is finite. Per-client $\epsilon$ ended at its target for every client in every DP run (largest deviation $1.5\times10^{-14}$). The comparison with Opacus was skipped in the second cell's log because Opacus was not installed there; the same accountant matched Opacus (both $\epsilon=4.6547$ for $q=0.032$, $\sigma=1.1$, 600 steps) in a separate check. Intervals below are $95\%$ $t$-intervals of per-seed differences, descriptive and not corrected for multiplicity.
+
+\begin{table}[t]
+\caption{ResNet-10 matched-epoch check: test accuracy (\%), mean $\pm$ sample std over $n$ seeds (per-seed values in Appendix~\ref{a:follow}). $E$ = local epochs. DP uses Poisson sampling and per-client $\sigma$. The last two rows are non-private.}\label{t:fix}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcc}
+\toprule
+Arm & IID ($n$) & $\alpha=0.1$ ($n$)\\
+\midrule
+No-DP, $E=1$ & 45.30 $\pm$ 1.10 (5) & 26.17 $\pm$ 3.42 (5) \\
+No-DP, $E=2$ & 54.06 $\pm$ 0.60 (5) & 33.41 $\pm$ 4.05 (5) \\
+DP $\epsilon=2$, $E=1$ & 23.28 $\pm$ 1.08 (5) & 18.46 $\pm$ 1.70 (5) \\
+DP $\epsilon=2$, $E=2$ & 23.99 $\pm$ 0.47 (3) & 19.20 $\pm$ 2.29 (3) \\
+DP $\epsilon=8$, $E=1$ & 27.76 $\pm$ 1.36 (3) & 20.52 $\pm$ 2.06 (3) \\
+DP $\epsilon=16$, $E=1$ & 29.10 $\pm$ 1.53 (3) & 20.94 $\pm$ 1.28 (3) \\
+Top-$K$ 10\%, $E=2$ & 46.01 $\pm$ 0.57 (3) & 11.04 $\pm$ 1.80 (3) \\
+Top-$K$ 10\% + EF, $E=2$ & 50.22 $\pm$ 0.91 (3) & 26.66 $\pm$ 6.08 (3) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering\includegraphics[width=0.95\columnwidth]{figs/f6_resnet_fix.pdf}
+\caption{Matched-epoch ResNet-10 check (Table~\ref{t:fix}); dots are seeds, dotted line is chance.}\label{fig:fix}
+\end{figure}
+
+\textbf{Findings.} (1) \emph{The epoch confound is real, measured, and not the whole story.} Doubling the local epochs raises non-private accuracy by 8.76 pp at IID (per-seed 8.75, 7.25, 10.45, 9.13, 8.21; interval $[+7.29,+10.22]$) and 7.24 pp at $\alpha=0.1$ ($[+5.16,+9.33]$), five seeds each. The original comparison (No-DP $E=2$ minus DP $E=1$) gives 30.78 pp at IID and 14.95 pp at $\alpha=0.1$; with matched epochs the DP cost at $\epsilon=2$ is 22.02 pp at IID ($[+19.94,+24.10]$) and 7.71 pp at $\alpha=0.1$ ($[+2.72,+12.70]$). The confound therefore accounts for 8.8 of the 30.8 pp at IID and 7.2 of the 15.0 pp at $\alpha=0.1$, and a large cost remains at IID. (2) \emph{DP accuracy does not improve with more local epochs.} At $\epsilon=2$ it is 23.28\% ($E=1$) and 23.99\% ($E=2$) at IID, and 18.46\% and 19.20\% at $\alpha=0.1$, although the $E=2$ runs need a larger $\sigma$ (2.61 against 1.95 at IID); the matched cost at $E=2$ is 30.25 pp at IID and 12.61 pp at $\alpha=0.1$ (three seeds). (3) \emph{Larger $\epsilon$ helps at IID, not measurably under skew.} At IID, DP accuracy rises from 23.28\% ($\epsilon=2$) to 27.76\% ($\epsilon=8$, $+4.18$ pp, $[+3.81,+4.56]$) and 29.10\% ($\epsilon=16$, $+5.52$ pp, $[+4.60,+6.44]$), with three seeds; the cost at $\epsilon=16$ is still 16.33 pp ($[+11.26,+21.40]$). At $\alpha=0.1$ the gains are $+1.00$ pp ($[-3.08,+5.08]$) and $+1.42$ pp ($[-1.98,+4.82]$), and the per-seed gains include negative values ($-0.34$, $-0.12$). This is not a pure floor at IID: accuracy is 13--19 pp above chance and moves with $\epsilon$. It is consistent with a floor at $\alpha=0.1$, where the DP cost at $\epsilon=2$ is small because the non-private model itself is close to the DP accuracy. (4) \emph{No tested setting escapes the plateau.} In a single-seed sweep at IID and $\epsilon=2$, the reference run reaches 24.76\% and the variants reach 24.72\% (clip 0.1), 24.73\% (clip 5), 20.97\% (learning rate $3\times10^{-4}$), 22.92\% ($3\times10^{-3}$), 25.71\% ($B=128$) and 22.88\% ($B=256$); the best is $+0.95$ pp over the reference against a seed standard deviation of 1.08 pp, so none is distinguishable from seed noise except the lowest learning rate ($-3.8$ pp). The sweep has one seed and one skew level. (5) \emph{Top-$K$ without error feedback is costly on the ResNet-10, and much more so under skew.} Against dense non-private $E=2$ (same seeds), Top-$K$ at 10\% costs 8.23 pp at IID ($[+5.58,+10.87]$) and 20.77 pp at $\alpha=0.1$ ($[+14.63,+26.91]$); at $\alpha=0.1$ two of three runs end at 10.00\% and 10.01\%, which is chance. Error feedback recovers 4.21 pp at IID ($[+2.12,+6.30]$) and 15.61 pp at $\alpha=0.1$ ($[+4.26,+26.97]$), leaving a cost of 4.02 pp at IID and 5.16 pp at $\alpha=0.1$ ($[-0.64,+10.96]$), with a wide spread at $\alpha=0.1$ (20.7--32.8\%). The main grid used Top-$K$ without error feedback, so part of its large seed variance at $\alpha=0.1$ (std 7.94) may come from this; we did not test that in the main setting. (6) The clipped fraction is 1.00 at IID and 0.55--0.93 at $\alpha=0.1$ across the second cell, so almost every per-sample gradient exceeds $C=1$ and clipping acts as normalization.
+
+\textbf{Limits.} This check supports the reading that DP accuracy on the ResNet-10 is low, only weakly tied to $\epsilon$ and to the number of local epochs, under a valid Poisson accountant on the same architecture. It does \emph{not} validate the original main grid: that grid still used shuffled fixed-size batches and a median-client $\sigma$, and its $\epsilon=2$ remains unestablished (Section~\ref{s:acct}). The setting is reduced (10,000 images, 20 rounds, no augmentation), the skewed cells show large seed-to-seed variation, the non-private arm and the DP arm use the same optimizer settings with no tuning beyond the single-seed sweep, and three seeds give wide intervals. Whether the plateau lies in the architecture, the optimizer or the clipping regime was not separated.
+
+\subsection{Strength of Evidence}\label{s:evid}
+Table~\ref{t:evid} grades each main claim by the number of seeds and the validity of its accounting, so that supported findings are not mixed with exploratory ones. ``Supported'' means at least five seeds in its own pipeline; ``preliminary'' means two to three seeds; ``exploratory'' means one or two seeds or an unexplained result.
+
+\begin{table*}[t]
+\caption{Evidence grade for each claim. Seeds are per cell.}\label{t:evid}
+\centering\footnotesize
+\begin{tabular}{p{6.4cm}p{3.0cm}p{1.6cm}p{2.1cm}p{2.6cm}}
+\toprule
+Claim & Where & Seeds & Valid DP accounting & Grade\\
+\midrule
+Non-private accuracy falls with skew (70.06\% to 45.31\%) & Table~\ref{t:acc} & 5 & n/a & Supported\\
+DP at $\epsilon=2$ leaves the ResNet-10 far below the non-private model (main grid 19.8--24.2\%; matched 23.3\% IID, 18.5\% at $\alpha=0.1$) & Table~\ref{t:acc}; Section~\ref{s:fix} & 5 (main); 5 (matched) & No (main); yes (matched) & Supported; $\epsilon$ not established for the main grid\\
+DP cost is not evidence of a skew--noise interaction & Section~\ref{s:disc} & -- & -- & Interpretation consistent with all data\\
+Unequal local epochs inflate the gap (8.8 pp IID, 7.2 pp at $\alpha=0.1$) & Section~\ref{s:fix} & 5 & Yes & Supported (reduced setting)\\
+Larger $\epsilon$ (8, 16) helps at IID (+4.2, +5.5 pp) but not measurably at $\alpha=0.1$ & Section~\ref{s:fix} & 3 & Yes & Preliminary\\
+Top-$K$ without error feedback costs 8.2 pp (IID) and 20.8 pp ($\alpha=0.1$, chance in 2 of 3 runs) on the ResNet-10 & Section~\ref{s:fix} & 3 & n/a (no DP) & Preliminary\\
+Clip, learning-rate and batch sweep does not lift DP accuracy at $\epsilon=2$ & Section~\ref{s:fix} & 1 (IID only) & Yes & Exploratory\\
+Fraud DP works at IID, collapses under skew, FedProx does not repair it & Section~\ref{s:follow} & 5 (IID, 0.5, 0.1) & Yes & Supported in that pipeline; bimodal\\
+Top-$K$ needs error feedback (small CNN) & Section~\ref{s:follow} & see text & n/a & Preliminary\\
+Byzantine ordering; breakpoints; local-epoch ablation & Section~\ref{s:follow} & 1--2 & Partly & Exploratory; Krum result unexplained\\
+Fixed-threshold F1 advantage of FL+DP is a calibration artifact & Appendix~\ref{a:fraudorig} & 5 ($\alpha=0.5$: 1) & No & Supported as an observation; not DP-valid\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Discussion}\label{s:disc}
+\textbf{Why DP at $\epsilon=2.0$ saturates here.} The noise added to a batch gradient (Eq.~\eqref{e:noisy}) has expected norm about $\sigma C\sqrt d/B$. For $\sigma=1.184$, $C=1$, $d=4.9$M and $B=32$ this is about 82 (about 81--88 across the logged $\sigma$ range), whereas the clipped per-sample gradients have norm at most 1 and their mean at most 1. The noise vector is therefore much larger than the signal in every step. With only 30 rounds and a model of 4.9M parameters this is consistent with the near-chance accuracy in Table~\ref{t:acc}. This is an order-of-magnitude argument from Eq.~\eqref{e:noisy}, not a measurement of the signal-to-noise ratio during training. The follow-up supports the direction of the argument: a 114,186-parameter CNN with SGD stays well above chance at $\epsilon=8$ (Table~\ref{t:sgd}). On the ResNet-10 itself, a reduced Poisson-sampled run at $\epsilon=8$ (one seed) reaches 29.0\% at IID, still near the floor (Section~\ref{s:fix}); larger batches and a tuned clip norm were not run.
+
+\textbf{Why the cost ordering is not evidence about skew.} Suppose DP accuracy were exactly $a_{\mathrm{floor}}$ for every split. The DP cost would then equal the non-private accuracy minus $a_{\mathrm{floor}}$, and the ordering of costs would equal the ordering of non-private accuracy, with no role for skew. The observed DP accuracies are not constant (19.81 to 24.24\%), and they rise with $\alpha$, which is the same direction as the non-private accuracy. Both facts are consistent with a model that has learned little at $\epsilon=2.0$ under any split. The follow-up gives a first look above the floor: the relative cost at $\epsilon=8$ is about 26\%, 20\% and 22\% at IID, 0.5 and 0.1 (two seeds), without a trend with skew. A real test of an interaction would need more seeds and the ResNet-10 above the floor.
+
+\textbf{Rank metrics and accuracy.} On fraud, a 12.7K-parameter MLP keeps AUROC at 0.966--0.973 under the same budget, whereas CIFAR-10 accuracy falls to near chance. The tasks differ in model size, data type and metric, so the comparison is only suggestive: a smaller model faces less total noise (the expected noise norm scales with $\sqrt d$), and AUROC rewards ranking, which can survive noisy training better than a 10-class argmax. The larger AUPRC gap (0.079--0.115) shows that the top of the ranking, where precision matters, is the part that suffers. The follow-up shows that this robustness depends on the pipeline and on data balance: the follow-up fraud recipe collapses under skew (Table~\ref{t:fdp}) although the main-grid pipeline (batch 32, local SMOTE, AdamW) did not. The two differ in batch size, optimizer, SMOTE, accounting and test set, and we did not decompose which factor matters. Because local SMOTE is outside the accountant, the main-grid fraud numbers should not be read as valid DP results.
+
+\textbf{Reading the non-private grid.} The No-DP arm is informative on its own. The monotone fall from 70.06\% to 45.31\% and the growth of the standard deviation from 0.66 to 7.94 (Table~\ref{t:acc}) show that strong label skew makes the outcome depend on the seed, that is, on which classes land on which clients. For a deployment this means that a single run at $\alpha=0.1$ is a poor guide to expected accuracy: the five seeds span 36.0--55.0\%. The gap of 19.1 pp between IID federated training and the centralized model shows that, in this configuration, federation costs accuracy even without skew and without noise. We attribute it to the design choices of Section~\ref{s:method} (30 rounds, Top-$K$ at 10\%, no error feedback, two local epochs) but did not run controls on the ResNet-10 that separate them, so this attribution is a hypothesis.
+
+\textbf{Deployment implications.} (i) A fixed 0.5 threshold is not a reliable summary of a DP-trained model; operators should calibrate the threshold on held-out data. (ii) Reported DP costs must be read against the non-private accuracy, as the floor effect shows. (iii) FL with local DP supports data-minimisation goals because raw records stay on the clients, but it adds computation and communication, and a shared noise multiplier gives clients of different sizes different guarantees; under skew, small clients need more noise (or fewer steps) to reach the same $\epsilon$ (Table~\ref{t:pc}). The guarantee is approximate and sample-level. (iv) Top-$K$ reduces the uplink payload five-fold in theory (Section~\ref{s:comm}); in the small-CNN follow-up it needs error feedback to stay close to dense training. (v) Where few clients hold the rare class, a DP pipeline can fail silently at near-chance AUPRC; collapse counts per seed, not only means, should be reported. (vi) FedProx should not be assumed to repair this.
+
+\textbf{Calibration and thresholds.} The fixed-threshold F1 depends on where the model places its scores. DP training with a positive-class weight of 50 and Top-$K$ updates can shift scores in ways that are unrelated to ranking, and the large seed-to-seed spread of F1@0.5 at $\alpha=0.1$ and 0.3 (0.107 and 0.137) against the small spread of best F1 (0.015 and 0.013) is what this predicts (Table~\ref{t:fraud}, Table~\ref{t:seed}). A practitioner who reads only F1@0.5 would over-state the stability of one setting and the benefit of federation. This is why we report the rank metrics and the oracle F1 side by side, and why we flag the oracle as optimistic. The follow-up freezes its F1 threshold on a validation set and uses AUPRC as primary metric.
+
+\textbf{What the data do not show.} They do not show an interaction between skew and DP noise. They do not show that federation beats centralized training on fraud: at the best threshold centralized is higher. They do not show Byzantine robustness (Section~\ref{s:follow} has 1--2 seeds and an unexplained Krum inconsistency), the effect of $\epsilon$ other than 2 and 8 on the ResNet-10, or an effect of local epochs on the DP cost beyond the reduced two-seed check of Section~\ref{s:fix}. The main-grid $\alpha=0.5$ fraud setting has one seed.
+
+\section{Threats to Validity and Limitations}\label{s:threats}
+\begin{itemize}
+\item \textbf{Unequal local epochs.} The DP arm trains one local epoch per round and the No-DP arm two, so the DP cost in Table~\ref{t:cost} is partly confounded with fewer local updates. The reduced matched-epoch check (Section~\ref{s:fix}) puts the size of this confound at 8.8 pp at IID and 7.2 pp at $\alpha=0.1$ (five seeds), but it was run in a different, smaller setting. Unequal local steps are known to bias federated objectives \cite{wang}.
+\item \textbf{Top-$K$ without error feedback.} Dropped coordinates are discarded in both arms of the main grid, which probably slows convergence and increases seed variance; the reduced ResNet-10 check (Section~\ref{s:fix}) measures the cost with three seeds (8.2 pp at IID, 20.8 pp at $\alpha=0.1$) but it was not run in the main setting.
+\item \textbf{Test-set threshold selection.} In the main grid best-threshold F1 is chosen on the test set, which makes it optimistic. The follow-up uses a validation-frozen threshold.
+\item \textbf{Sparse fraud seeds and pipelines that cannot be merged.} In the main grid $\alpha=0.5$ has one seed and there is no non-private federated fraud run. The follow-up adds a matched non-private baseline but in a different pipeline (no SMOTE, batch 256, SGD, per-client $\sigma$), so the two cannot be pooled and their absolute values must not be compared.
+\item \textbf{Non-uniform privacy across clients.} One $\sigma$ is calibrated to the median client, so only the median client has $\epsilon=2.0$; under skew smaller clients have larger $\epsilon$, up to 9.71 at $\alpha=0.1$ (Table~\ref{t:pc}). The per-client values come from partitions regenerated from the training code, not from values logged during training. They assume Poisson sampling, whereas the loaders draw shuffled fixed-size batches, and we did not verify that the bound transfers (the check of Section~\ref{s:fix} uses a Poisson sampler and so does not settle it); a bound that does not use sampling amplification gives $\epsilon\approx77$--87 for every client (Section~\ref{s:acct}). The guarantee is approximate and sample-level only; sizes $n_k$ are sent in the clear, and clients with fewer than $B$ samples are skipped. No membership-inference or reconstruction attack was evaluated.
+\item \textbf{Local SMOTE.} Synthetic minority records are interpolated from real records; this may weaken the sample-level guarantee for those records (Appendix~\ref{a:smote}). The follow-up avoids SMOTE.
+\item \textbf{Scale and seeds of the follow-up.} The follow-up uses a small CNN on a 10,000-image subset. Several blocks have 1--3 seeds (CIFAR DP with SGD, $\alpha=1.0$ and 0.3 in fraud, local epochs, Byzantine). Seeds change initialization and the Dirichlet draw but are not independent datasets; collapse results are bimodal, so $t$-intervals are unreliable there. The fraud DP recipe was selected on validation data at one setting and that selection is not charged to $\epsilon$. The validation rows are a split of the same dataset, so they cannot be called public; we treat them as outside the protected training set and give no guarantee for the selection step. A deployment would need public validation data or a privately accounted selection (for example private hyper-parameter tuning). The collapse threshold (AUPRC $<0.01$) is a convention. With a test prevalence of 0.17\% few positives drive AUPRC.
+\item \textbf{Other design differences.} Mixed precision is used only in the No-DP and centralized arms of the main grid; a fresh AdamW state is created each round; a single model family and one dataset per task are used; the fraud run in the Krum observation is not controlled.
+\item \textbf{Missing material.} The final ResNet-10 training code and per-seed CIFAR-10 values of the main grid were not available to us (only the summary values), the Docker packaging was not tested, and the references were not checked against publisher records beyond the supplied list.
+\item \textbf{Architecture choice and generalization.} One architecture per task is used. The ResNet-10 uses GroupNorm because batch statistics couple the samples of a batch, which conflicts with per-sample clipping, and because group normalization is the remedy reported for non-IID training \cite{hsieh}. Whether the plateau depends on clip norm, batch size or learning rate was tested only in the single-seed sweep of Section~\ref{s:fix} (it did not move), and model size and a second dataset were not tested; the findings should not be generalized beyond the models, datasets and settings tested.
+\item \textbf{Single hyperparameter setting.} In the main grid learning rate, clip norm and local epochs were not tuned. The only measured main-grid cell is $\eta=10^{-3}$, $C=1.0$ at $19.81\pm1.48\%$ ($\alpha=0.1$, $\epsilon=2.0$); the reduced check adds a one-seed sweep at IID only.
+\end{itemize}
+
+\section{Future Work}\label{s:future}
+Section~\ref{s:fix} ran a reduced version of matched-epoch DP and No-DP runs on the ResNet-10 (five seeds for the key arms, three for the others); the full training set, the original 30-round setting with augmentation, and a re-run of the main grid under a sampler that matches its accountant remain to be run. A local-epoch ablation ($E\in\{1,5\}$ at $\alpha=0.1$), more than one seed for the hyperparameter sweep and a sweep at $\alpha=0.1$ would test whether the plateau at $\epsilon=2$ depends on these settings, and a dense control for the main grid would separate the Top-$K$ effect from the effect of skew. For the fraud collapse, class-balanced sampling, an output bias initialised at the base rate and a short non-private warm-up are untested repairs. A DP-valid re-run of the main-grid fraud pipeline without SMOTE, five seeds at every skew level in the follow-up blocks, a controlled Krum ablation and a client-level DP comparison would complete the picture.
+
+\section{Conclusion}\label{s:concl}
+We measured how Dirichlet label skew and approximate sample-level $(\epsilon,\delta)$-DP affect federated ResNet-10 training on CIFAR-10 and a fraud MLP. Without DP, accuracy falls from 70.06\% to 45.31\% as $\alpha$ drops from IID to 0.1. With noise calibrated to a nominal $\epsilon=2.0$ for the median client (not an established guarantee, Section~\ref{s:acct}), all splits end far below the non-private model (19.81--24.24\%), so the DP cost of 25.5--45.8 pp tracks the non-private accuracy, a floor effect and not an interaction. On fraud, the original SMOTE pipeline (not DP-valid, Appendix~\ref{a:fraudorig}) trails centralized training in AUROC, AUPRC and best-threshold F1, and its higher F1 at the fixed threshold 0.5 is a calibration artifact; the primary evidence is the no-SMOTE follow-up. Per-client accounting shows that, under a Poisson assumption, the guarantee is $\epsilon=2.0$ only for the median client and reaches $\epsilon=9.71$ for the smallest clients under skew; a bound without sampling amplification is $\epsilon\approx77$--87. A reduced matched-epoch, Poisson-sampled ResNet-10 check (66 runs, 3--5 seeds) shows that the unequal-epoch confound explains 8.8 of the 30.8 pp gap at IID, that DP accuracy stays low (23.3\% at $\epsilon=2$, 29.1\% at $\epsilon=16$ at IID; no measurable gain at $\alpha=0.1$), and that Top-$K$ without error feedback fell to chance in two of three skewed runs. A controlled follow-up shows that a fraud DP pipeline that works at IID collapses to chance in most skewed runs and that FedProx does not repair it. Unequal local epochs, Top-$K$ without error feedback, test-set thresholding and single-seed cells also limit these conclusions, and Appendices~\ref{a:repro} and~\ref{a:follow} give the configurations needed to reproduce the runs.
+
+\begin{thebibliography}{30}
+\bibitem{mcmahan} H. B. McMahan, E. Moore, D. Ramage, S. Hampson, and B. A. y Arcas, ``Communication-efficient learning of deep networks from decentralized data,'' in \emph{Proc. AISTATS}, 2017, pp. 1273--1282.
+\bibitem{kairouz} P. Kairouz \emph{et al.}, ``Advances and open problems in federated learning,'' \emph{Found. Trends Mach. Learn.}, vol. 14, no. 1--2, pp. 1--210, 2021.
+\bibitem{bonawitz} K. Bonawitz \emph{et al.}, ``Towards federated learning at scale: A system design,'' in \emph{Proc. MLSys}, vol. 1, pp. 374--388, 2019.
+\bibitem{zhu} L. Zhu, Z. Liu, and S. Han, ``Deep leakage from gradients,'' in \emph{NeurIPS}, vol. 32, 2019.
+\bibitem{abadi} M. Abadi \emph{et al.}, ``Deep learning with differential privacy,'' in \emph{Proc. ACM CCS}, 2016, pp. 308--318.
+\bibitem{zhao} Y. Zhao \emph{et al.}, ``Federated learning with non-IID data,'' \emph{arXiv preprint arXiv:1806.00582}, 2018.
+\bibitem{hsieh} K. Hsieh \emph{et al.}, ``The non-IID data quagmire of decentralized machine learning,'' in \emph{Proc. ICML}, 2020.
+\bibitem{li8} T. Li \emph{et al.}, ``Federated optimization in heterogeneous networks,'' in \emph{Proc. MLSys}, vol. 2, pp. 429--450, 2020.
+\bibitem{dpdp} Ministry of Electronics and Information Technology, ``The Digital Personal Data Protection Act, 2023,'' \emph{Gazette of India}, 2023.
+\bibitem{scaffold} S. P. Karimireddy \emph{et al.}, ``SCAFFOLD: Stochastic controlled averaging for federated learning,'' in \emph{Proc. ICML}, 2020.
+\bibitem{wang} J. Wang \emph{et al.}, ``Tackling the objective inconsistency problem in heterogeneous federated optimization,'' in \emph{NeurIPS}, vol. 33, 2020.
+\bibitem{li12} T. Li \emph{et al.}, ``Federated learning: Challenges, methods, and future directions,'' \emph{IEEE Signal Process. Mag.}, vol. 37, no. 3, pp. 50--60, 2020.
+\bibitem{mironov} I. Mironov, ``R\'enyi differential privacy,'' in \emph{Proc. IEEE CSF}, 2017, pp. 263--275.
+\bibitem{opacus} A. Yousefpour \emph{et al.}, ``Opacus: User-friendly differential privacy library in PyTorch,'' \emph{arXiv preprint arXiv:2109.12298}, 2021.
+\bibitem{dwork} C. Dwork and A. Roth, ``The algorithmic foundations of differential privacy,'' \emph{Found. Trends Theor. Comput. Sci.}, vol. 9, no. 3--4, pp. 211--407, 2014.
+\bibitem{geyer} R. C. Geyer, T. Klein, and M. Nabi, ``Differentially private federated learning: A client level perspective,'' \emph{arXiv preprint arXiv:1712.07557}, 2017.
+\bibitem{krum} P. Blanchard \emph{et al.}, ``Machine learning with adversaries: Byzantine tolerant gradient descent,'' in \emph{NeurIPS}, 2017.
+\bibitem{dalpozzolo} A. Dal Pozzolo \emph{et al.}, ``Learned lessons in credit card fraud detection from a practitioner perspective,'' \emph{Expert Syst. Appl.}, vol. 41, no. 10, 2014.
+\bibitem{flower} D. J. Beutel \emph{et al.}, ``Flower: A friendly federated learning research framework,'' \emph{arXiv preprint arXiv:2007.14390}, 2020.
+\bibitem{cifar} A. Krizhevsky and G. Hinton, ``Learning multiple layers of features from tiny images,'' Tech. Rep., Univ. of Toronto, 2009.
+\bibitem{chua24} L. Chua, B. Ghazi, P. Kamath, R. Kumar, P. Manurangsi, A. Sinha, and C. Zhang, ``How private are DP-SGD implementations?'' in \emph{Proc. ICML}, PMLR vol. 235, pp. 8904--8918, 2024.
+\bibitem{chuaneurips} L. Chua, B. Ghazi, P. Kamath, R. Kumar, P. Manurangsi, A. Sinha, and C. Zhang, ``Scalable DP-SGD: Shuffling vs. Poisson subsampling,'' in \emph{NeurIPS}, vol. 37, pp. 70026--70047, 2024.
+\bibitem{lebeda} C. J. Lebeda, M. Regehr, G. Kamath, and T. Steinke, ``Avoiding pitfalls for privacy accounting of subsampled mechanisms under composition,'' \emph{arXiv preprint arXiv:2405.20769}, 2024.
+\bibitem{noble} M. Noble, A. Bellet, and A. Dieuleveut, ``Differentially private federated learning on heterogeneous data,'' in \emph{Proc. AISTATS}, PMLR vol. 151, 2022.
+\bibitem{qli} Q. Li, Y. Diao, Q. Chen, and B. He, ``Federated learning on non-IID data silos: An experimental study,'' in \emph{Proc. IEEE ICDE}, 2022.
+\bibitem{wei} K. Wei \emph{et al.}, ``Federated learning with differential privacy: Algorithms and performance analysis,'' \emph{IEEE Trans. Inf. Forensics Security}, vol. 15, 2020.
+\bibitem{andrew} G. Andrew, O. Thakkar, B. McMahan, and S. Ramaswamy, ``Differentially private learning with adaptive clipping,'' in \emph{NeurIPS}, vol. 34, 2021.
+\bibitem{mcmahan18} H. B. McMahan, D. Ramage, K. Talwar, and L. Zhang, ``Learning differentially private recurrent language models,'' in \emph{Proc. ICLR}, 2018.
+\bibitem{tramer} F. Tram\`er and D. Boneh, ``Differentially private learning needs better features (or much more data),'' in \emph{Proc. ICLR}, 2021.
+\bibitem{de} S. De, L. Berrada, J. Hayes, S. L. Smith, and B. Balle, ``Unlocking high-accuracy differentially private image classification through scale,'' \emph{arXiv preprint arXiv:2204.13650}, 2022.
+\end{thebibliography}
+\appendices
+
+\section{RDP Accounting}\label{a:rdp}
+For the Gaussian mechanism with noise multiplier $\sigma$ and sensitivity $C$ the RDP at order $\lambda>1$ is $\epsilon_G(\lambda)=\lambda/(2\sigma^2)$ \cite{mironov}. For Poisson subsampling at rate $q$ the amplified value $\epsilon_{\mathrm{step}}(\lambda;q,\sigma)$ is evaluated numerically by the Opacus routines \cite{opacus}. RDP composes additively, so $S$ steps give $S\,\epsilon_{\mathrm{step}}(\lambda;q,\sigma)$, and the conversion of Eq.~\eqref{e:eps} yields $\epsilon$ for a given $\delta$. Panel (a) of Fig.~\ref{fig:acct} evaluates this at $S=t\cdot s_r$ after round $t$ with $q=B/n_{\mathrm{med}}$ and $s_r=\lfloor n_{\mathrm{med}}/B\rfloor$ steps per round, the values used by the $\sigma$ search. For client $k$, Table~\ref{t:pc} and panel (b) use $q_k=B/n_k$ and $S_k=30\lfloor n_k/B\rfloor$. The client sizes $n_k$ were regenerated by repeating the random-number calls of the partition code (a seeded per-class Dirichlet draw, or a seeded permutation for IID); this reproduces the logged $\sigma$ and steps per round for all six logged runs.
+
+\emph{Bound without amplification.} With one local epoch per round, shuffled fixed-size batches and substitution adjacency, a sample enters one batch per epoch. That batch's clipped sum changes by at most $2C$ and the noise has standard deviation $\sigma C$, so the step is a Gaussian mechanism with RDP $\lambda\Delta^2/(2\sigma^2C^2)=2\lambda/\sigma^2$ for $\Delta=2C$; over $T=30$ epochs the total is $60\lambda/\sigma^2$, converted by Eq.~\eqref{e:eps}. We evaluated it as the Opacus RDP routine at $q=1$, noise multiplier $\sigma/2$ and 30 steps, obtaining $\epsilon=87.2$, 85.3, 80.6 and 76.6 for $\sigma=1.167$, 1.184, 1.230 and 1.274. The argument assumes the shuffle does not depend on the data values. Because sparsification and aggregation operate on released values, they are post-processing and do not change $\epsilon$ \cite{dwork}.
+
+\section{Local SMOTE on Fraud Data}\label{a:smote}
+Each fraud client oversamples its own minority class with SMOTE to a target minority-to-majority ratio of 0.1, using $\min(5,n_f-1)$ neighbours for $n_f$ local fraud records, and skips oversampling when too few fraud records are present. The oversampling runs on the client before DP-SGD, so no raw data leave the client. A synthetic record is an interpolation of real records, so one real fraud record can influence several training samples. A sample-level guarantee that counts each training sample once therefore does not directly bound the effect of one real record; the effective guarantee for fraud records may be weaker (a group-privacy effect \cite{dwork}). We did not quantify this and treat the fraud guarantee as approximate.
+
+\section{Original Fraud Pipeline (Local SMOTE; Not DP-Valid)}\label{a:fraudorig}\label{s:fraudres}
+\emph{This pipeline used local SMOTE outside the privacy accountant, shuffled fixed-size batches and a test-set oracle threshold; its numbers are descriptive and do not carry a valid $\epsilon=2.0$ guarantee. The primary fraud evidence is in Section~\ref{s:follow}.}\par\smallskip
+
+Table~\ref{t:fraud} and Fig.~\ref{fig:fraud} show that federated AUROC with DP (0.966--0.973) is 0.008--0.016 below the centralized 0.982, the AUPRC gap is larger (0.079--0.115), and the best-threshold F1 is 0.006--0.016 lower (0.828--0.838 versus 0.844). Table~\ref{t:gap} lists the gaps per $\alpha$. Federated variants rank transactions less well than the centralized model, and the best-threshold F1 gap is small but consistently in favour of centralized training. AUROC and best F1 vary little with $\alpha$ across the five-seed settings, but each setting has only five seeds with overlapping spreads, so we draw no conclusion about an ordering of $\alpha$ values.
+
+\begin{table*}[t]
+\caption{Fraud detection on the held-out test set, FL+DP at $\epsilon=2.0$ versus a centralized non-private MLP (main-grid pipeline). Mean $\pm$ sample std over $n$ seeds. F1@0.5 uses threshold 0.5; best F1 maximizes F1 over thresholds on the test set (oracle). No non-private federated baseline was run in this pipeline. $\alpha=0.5$ has a single seed.}\label{t:fraud}
+\centering\footnotesize
+\begin{tabular}{lccccc}
+\toprule
+Setting & $n$ & AUROC & F1@0.5 & AUPRC & Best F1\\
+\midrule
+$\alpha=0.1$ & 5 & $0.966\pm0.015$ & $0.750\pm0.107$ & $0.719\pm0.025$ & $0.828\pm0.015$\\
+$\alpha=0.3$ & 5 & $0.973\pm0.003$ & $0.690\pm0.137$ & $0.737\pm0.014$ & $0.830\pm0.013$\\
+$\alpha=0.5$ & 1 & 0.971 & 0.822 & 0.746 & 0.838\\
+IID & 5 & $0.972\pm0.005$ & $0.670\pm0.041$ & $0.756\pm0.013$ & $0.834\pm0.006$\\
+\midrule
+Centralized (no FL, no DP) & 5 & $\mathbf{0.982\pm0.003}$ & $0.571\pm0.035$ & $\mathbf{0.835\pm0.019}$ & $\mathbf{0.844\pm0.002}$\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\caption{Gap between the centralized model and FL+DP ($\epsilon=2.0$) in the fraud task, computed from unrounded means (centralized minus FL; positive means centralized is higher), and the gain from threshold optimization (best F1 minus F1@0.5). $\alpha=0.5$ has one seed.}\label{t:gap}
+\centering\footnotesize
+\begin{tabular}{lccccc}
+\toprule
+ & \multicolumn{3}{c}{Gap to centralized} & \multicolumn{2}{c}{Best F1 $-$ F1@0.5}\\
+$\alpha$ & AUROC & AUPRC & Best F1 & FL+DP & Central\\
+\midrule
+0.1 & 0.016 & 0.115 & 0.016 & 0.079 & 0.273\\
+0.3 & 0.008 & 0.097 & 0.015 & 0.139 & 0.273\\
+0.5 & 0.010 & 0.089 & 0.006 & 0.016 & 0.273\\
+IID & 0.010 & 0.079 & 0.011 & 0.164 & 0.273\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The F1@0.5 advantage is a calibration artifact.} At the fixed threshold, FL+DP reaches F1 0.670--0.822 against 0.571 for the centralized model, which seems to favour federation. The best-threshold values show the reverse (Fig.~\ref{fig:f1}). The centralized model's F1 rises by 0.273 when the threshold is optimized, the federated models' by 0.016--0.164. This is consistent with the centralized model being less well calibrated at 0.5 while ranking better; we did not test calibration directly. The fixed-threshold advantage reflects where the 0.5 cut falls on each model's score distribution and not better detection.
+
+\textbf{Observation on Krum under label skew.} An earlier version of the fraud pipeline used Krum as the default aggregator. Under $\alpha=0.1$ its F1@0.5 collapsed towards zero, and the reproducibility manifest attributes this partly to the aggregation choice: many clients hold 0--2 fraud rows, and Krum, which selects updates close to their neighbours, discards the minority updates that push towards detecting fraud. The main grid then switched to the weighted mean, which gives $0.750\pm0.107$ at $\alpha=0.1$ (Table~\ref{t:fraud}). This comparison is observational: the earlier run is not part of the reported grid, and its settings differed, so it is not a controlled ablation and we report no Krum numbers from it.
+
+\begin{figure*}[t]
+\centering\FigE{0.9\textwidth}
+\caption{Fraud metrics across $\alpha$ for FL+DP ($\epsilon=2.0$) and the centralized model. Panels show AUROC, AUPRC and best-threshold F1. Dots are individual seeds, markers the mean over 5 seeds ($\alpha=0.5$: 1 seed, no spread), and error bars are $\pm1$ sample standard deviation. The vertical axes do not start at zero, so differences look larger than they are; the values are in Table~\ref{t:fraud}.}\label{fig:fraud}
+\end{figure*}
+
+\begin{figure}[t]
+\centering\FigF{0.95\columnwidth}
+\caption{F1 at the fixed threshold 0.5 versus best-threshold F1 (test-set oracle) for each setting. Markers show means over 5 seeds ($\alpha=0.5$: 1 seed). Error bars are $\pm1$ sample std.}\label{fig:f1}
+\end{figure}
+
+
+\section{Byte-Level Communication}\label{a:comm}
+With $d=4{,}903{,}242$ float32 parameters, a dense update is $4d=19{,}612{,}968$ B $=18.7$ MB ($2^{20}$ B). Top-$K$ keeps $k=\lfloor0.1d\rfloor=490{,}324$ entries; each is transmitted as a 4-byte value and a 4-byte index, giving $8k=3{,}922{,}592$ B $=3.74$ MB, a factor of 5.0. Over $10\times30=300$ client-rounds the totals are 5.88 GB (dense) and 1.18 GB (sparse) in decimal units. Dataset sizes $n_k$ add negligible payload. These are theoretical payload sizes; we did not measure network traffic or protocol overhead for the ResNet-10.
+
+\section{Reproducibility Configuration (Main Grid)}\label{a:repro}
+Table~\ref{t:hp} lists the shared settings. CIFAR-10 augmentation, the centralized schedule and the fraud pipeline are described in Section~\ref{s:setup}. Fraud runs used DP-SGD with $C=1$, $B=32$, one local epoch, $\delta=10^{-5}$, $\epsilon=2.0$ and Top-$K$ $\rho=0.1$. Software: PyTorch, Opacus 1.6.0 (RDP accountant), Flower, scikit-learn 1.6.1, imbalanced-learn 0.14.1, Python 3.12.13, and, for the fraud session, one Tesla T4 GPU and PyTorch 2.10. The fraud runs took between 1,488.1 and 1,665.0 s each. The fraud MLP uses AdamW with learning rate $10^{-3}$ and weight decay $10^{-4}$, a positive-class weight of 50 in the loss, and the same per-run seeds 42--46.
+
+\begin{table}[t]
+\caption{Noise multiplier and accounting per CIFAR-10 setting. $n_{\mathrm{med}}$ is the median partition size among clients with at least $B$ samples; $\sigma^\star$ for $\alpha=0.1$ and IID matches the logged values, and for $\alpha=0.3,0.5$ it is reconstructed. $\epsilon$ at round 30 for the median, smallest-$\epsilon$ and largest-$\epsilon$ client.}\label{t:acct}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccccc}
+\toprule
+$\alpha$ & Seed & $n_{\mathrm{med}}$ & Steps/rd & $\sigma^\star$ & Median $\epsilon$ & Min $\epsilon$ & Max $\epsilon$\\
+\midrule
+0.1 & 42 & 4474 & 139 & 1.230 & 1.9941 & 1.28 & 4.64\\
+0.1 & 43 & 4144 & 129 & 1.265 & 1.9971 & 0.86 & 9.71\\
+0.1 & 44 & 4520 & 141 & 1.226 & 1.9994 & 1.26 & 4.22\\
+0.1 & 45 & 4071 & 127 & 1.274 & 1.9957 & 1.01 & 2.89\\
+0.1 & 46 & 5054 & 157 & 1.177 & 1.9992 & 1.20 & 4.81\\
+0.3 & 42 & 5143 & 160 & 1.172 & 1.9945 & 1.60 & 3.16\\
+0.3 & 43 & 4613 & 144 & 1.218 & 1.9961 & 1.17 & 3.71\\
+0.3 & 44 & 5199 & 162 & 1.167 & 1.9976 & 1.52 & 3.07\\
+0.3 & 45 & 4530 & 141 & 1.226 & 1.9945 & 1.27 & 4.63\\
+0.3 & 46 & 4173 & 130 & 1.265 & 1.9900 & 1.23 & 2.77\\
+0.5 & 42 & 4061 & 126 & 1.274 & 1.9927 & 1.30 & 2.44\\
+0.5 & 43 & 4837 & 151 & 1.199 & 1.9941 & 1.60 & 3.00\\
+0.5 & 44 & 4450 & 139 & 1.235 & 1.9933 & 1.34 & 2.58\\
+0.5 & 45 & 4350 & 135 & 1.240 & 1.9999 & 1.17 & 3.28\\
+0.5 & 46 & 4803 & 150 & 1.201 & 1.9960 & 1.56 & 3.07\\
+IID & 42--46 & 5000 & 156 & 1.184 & 1.9957 & 2.00 & 2.00\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Partitioning Procedure}\label{a:part}
+For each class $c$ the proportions $p_c\sim\mathrm{Dir}(\alpha\mathbf{1}_K)$ are drawn, multiplied by the number of class-$c$ samples and truncated to integers, and the remainder from truncation is assigned so that every sample is placed exactly once. The partition is a function of the seed, so the five seeds give five different partitions per $\alpha$. At small $\alpha$ some clients receive very few samples of a class and, for the fraud task, none of the minority class. Clients whose partition holds fewer than one batch of $B=32$ samples after SMOTE are skipped in every round and do not contribute to the weighted mean. We did not record how many clients were skipped per run, so we cannot report the effective number of participants at $\alpha=0.1$.
+
+\section{Illustrative Cost-of-Privacy Scenario}\label{a:illus}
+We translate the main-grid fraud result into a hypothetical monetary figure. This is an illustration with assumed inputs, not a validated business outcome, and not a benefit of federation. F1 does not measure the number or value of missed fraud incidents, so the proportional mapping below is an assumption we cannot validate with our experiments, which is why this scenario is placed in an appendix. The only measured input is $\Delta F_1=0.010627$, the best-threshold F1 of the centralized model (0.84449) minus that of IID FL+DP (0.83386). We assume 1M transactions per year, fraud rates $r\in\{0.05\%,0.1\%,0.5\%,1.0\%\}$ and a cost per incident $c\in\{\$1{,}000,\$2{,}000,\$3{,}000\}$, and define
+\begin{equation}
+\mathrm{Cost}=\Delta F_1\times r\times10^6\times c.\label{e:cost}
+\end{equation}
+This treats the F1 gap as a proportional loss in detected fraud, which is a strong simplification. The 12 resulting values range from approximately \$5,300 ($r=0.05\%$, $c=\$1{,}000$) to approximately \$319,000 ($r=1.0\%$, $c=\$3{,}000$) per year. The figure is a cost that privacy and decentralization may impose under these assumptions, and the assumptions themselves are not measured.
+
+\begin{table}[t]
+\caption{Hypothetical yearly cost $\Delta F_1\times r\times10^6\times c$ with $\Delta F_1=0.010627$, rounded to dollars. Assumed inputs, not measurements.}\label{t:illus}
+\centering\footnotesize
+\begin{tabular}{lccc}
+\toprule
+Fraud rate $r$ & $c=\$1{,}000$ & $c=\$2{,}000$ & $c=\$3{,}000$\\
+\midrule
+0.05\% & \$5,314 & \$10,627 & \$15,941\\
+0.1\% & \$10,627 & \$21,254 & \$31,881\\
+0.5\% & \$53,135 & \$106,270 & \$159,405\\
+1.0\% & \$106,270 & \$212,540 & \$318,810\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Statistical Treatment}\label{a:stats}
+All $\pm$ values in the main grid are sample standard deviations (denominator $n-1$) over the seeds of a cell, not standard errors or confidence intervals. We added exploratory Welch two-sample $t$-tests computed from the reported means and standard deviations ($n=5$ per cell; unrounded fraud statistics for fraud). They use no multiple-comparison correction, and with $n=5$ the normality assumption is unverified, so the $p$-values are descriptive.
+
+\begin{table}[t]
+\caption{Welch $t$-tests from summary statistics (uncorrected; exploratory).}\label{t:welch}
+\centering\footnotesize
+\begin{tabular}{llccc}
+\toprule
+Metric & Comparison & $t$ & df & $p$\\
+\midrule
+Acc., No DP & IID vs.\ $\alpha=0.1$ & 6.95 & 4.1 & 0.0021\\
+Acc., No DP & IID vs.\ $\alpha=0.5$ & 4.61 & 4.1 & 0.0092\\
+Acc., $\epsilon=2.0$ & IID vs.\ $\alpha=0.1$ & 6.03 & 5.7 & 0.0011\\
+Acc., $\epsilon=2.0$ & IID vs.\ $\alpha=0.3$ & 6.13 & 7.0 & 0.0005\\
+Acc., $\epsilon=2.0$ & $\alpha=0.5$ vs.\ $\alpha=0.1$ & 1.96 & 6.9 & 0.0912\\
+Best F1 & central vs.\ IID FL+DP & 3.51 & 4.8 & 0.0182\\
+Best F1 & central vs.\ $\alpha=0.1$ FL+DP & 2.41 & 4.2 & 0.0710\\
+Best F1 & central vs.\ $\alpha=0.3$ FL+DP & 2.50 & 4.2 & 0.0637\\
+AUPRC & central vs.\ IID FL+DP & 7.68 & 7.0 & 0.0001\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two readings follow. First, the DP accuracy of IID (24.24\%) is higher than that of $\alpha=0.1$ (19.81\%) and $\alpha=0.3$ (20.74\%) with $p\le0.001$, so a small difference between DP cells exists even though all cells are near chance; the neighbouring cells $\alpha=0.5$ and $\alpha=0.1$ are not clearly separated. This does not alter the floor-effect reading, because the DP cost differences are dominated by the non-private accuracy (24.8 pp between IID and $\alpha=0.1$ against 4.43 pp among DP cells). Second, the best-F1 gap to the centralized model is only clear against IID FL+DP ($p=0.018$) and borderline against $\alpha=0.1$ and 0.3, while the AUPRC gap is clear in all three tested cases. With about nine tests, an uncorrected $p=0.018$ would not survive a Bonferroni correction ($0.05/9\approx0.006$), so we call the best-F1 gap small and consistent in sign, not established. The follow-up uses paired $t$-tests over seeds with Holm correction within each contrast family (Appendix~\ref{a:follow}).
+
+\section{Offline $\sigma$ Search}\label{a:osigma}
+Algorithm~\ref{alg:sigma} states the binary search of Eq.~\eqref{e:sigma}. It is the standard Opacus routine for finding a noise multiplier given a sampling rate, a number of steps and a target budget; we use the RDP accountant for $\epsilon(\cdot)$.
+
+\begin{algorithm}[t]
+\caption{Offline noise-multiplier search}\label{alg:sigma}
+\begin{algorithmic}[1]
+\Require target $\epsilon_{\mathrm{target}}$, $\delta$, rate $q=B/n_{\mathrm{med}}$, steps $S_{\mathrm{tot}}$
+\Ensure noise multiplier $\sigma^\star$
+\State $\sigma_{\mathrm{lo}}\gets$ small value; $\sigma_{\mathrm{hi}}\gets$ value with $\epsilon(\sigma_{\mathrm{hi}})\le\epsilon_{\mathrm{target}}$
+\While{$\sigma_{\mathrm{hi}}-\sigma_{\mathrm{lo}}$ exceeds the tolerance}
+ \State $\sigma\gets(\sigma_{\mathrm{lo}}+\sigma_{\mathrm{hi}})/2$
+ \State $\epsilon\gets\epsilon(\sigma;q,S_{\mathrm{tot}},\delta)$ by Eq.~\eqref{e:eps}
+ \If{$\epsilon>\epsilon_{\mathrm{target}}$} $\sigma_{\mathrm{lo}}\gets\sigma$
+ \Else{} $\sigma_{\mathrm{hi}}\gets\sigma$
+ \EndIf
+\EndWhile
+\State \Return $\sigma_{\mathrm{hi}}$
+\end{algorithmic}
+\end{algorithm}
+
+Because $\epsilon(\sigma)$ decreases in $\sigma$, the search is monotone. The returned $\sigma^\star$ depends on $n_{\mathrm{med}}$ and on the step count, which is why it differs across seeds at the same $\alpha$ (Table~\ref{t:acct}): at $\alpha=0.1$ the partition sizes change with the seed, so $n_{\mathrm{med}}$ and the steps per round (127--157) change as well. Larger step counts require larger $\sigma$ at fixed $\epsilon$ in general, but the logged values also vary with $q$, so we make no monotone statement across seeds.
+
+\section{Clipping, Sensitivity and Bias}\label{a:clip}
+In Eq.~\eqref{e:noisy} one sample changes the sum $\sum_i\bar g_i$ by at most $C$ in L2 norm, so the Gaussian noise of standard deviation $\sigma C$ per coordinate gives the sensitivity-to-noise ratio $1/\sigma$ used by the accountant. Clipping biases the gradient estimate whenever per-sample norms exceed $C$, since the clipped sum is no longer an unbiased estimate of the full gradient. In the main grid we did not log per-sample gradient norms, so we cannot report the fraction of clipped samples there; in the follow-up pipeline only 0.35--0.58\% of per-sample gradients were clipped (Section~\ref{s:follow}). The optimizer (AdamW) is applied to the noisy gradient; this is post-processing of the privatized gradient and does not change the accounting, but Adam's per-coordinate normalization rescales the noise and can change the effective step. We did not isolate this effect in the main grid.
+
+\section{Noise Norm Calculation}\label{a:noise}
+For the noisy gradient of Eq.~\eqref{e:noisy} the noise component is $\mathcal{N}(0,\sigma^2C^2\mathbf{I}_d)/B$. Its squared norm has expectation $\sigma^2C^2d/B^2$, so $\mathbb{E}\|\text{noise}\|\approx\sigma C\sqrt d/B$ for large $d$. With $d=4{,}903{,}242$, $C=1$ and $B=32$, $\sqrt d\approx2{,}214$ and the value is 81.4 for $\sigma=1.177$, 81.9 for $\sigma=1.184$, 85.1 for $\sigma=1.230$, 87.5 for $\sigma=1.265$ and 88.2 for $\sigma=1.274$ (the extremes of the logged range are 81.4 and 88.2). The mean of the clipped per-sample gradients has norm at most $C=1$. The ratio of the noise norm to this bound is therefore at least about 81 for every logged $\sigma$. The calculation holds for any parameter-wise independent Gaussian noise and says nothing about the directions in which the signal lies; it is a scale argument. For a model with $d_2$ parameters and the same $\sigma$, $C$ and $B$ the norm scales as $\sqrt{d_2/d}$ relative to this value, so the 12,673-parameter fraud MLP faces noise a factor of about 19.7 smaller at equal $\sigma$ (the $\sigma$ used for the fraud runs was not logged in the supplied files).
+
+\section{Per-Seed Fraud Results (Main Grid)}\label{a:seed}
+\begin{table}[!ht]
+\caption{Per-seed fraud results at $\epsilon=2.0$, shown as F1@0.5 / best F1. ``--'': no run ($\alpha=0.5$ has seed 42 only).}\label{t:seed}
+\centering\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{lccccc}
+\toprule
+Seed & $\alpha=0.1$ & $\alpha=0.3$ & $\alpha=0.5$ & IID & Central\\
+\midrule
+42 & 0.575 / 0.820 & 0.627 / 0.818 & 0.822 / 0.838 & 0.692 / 0.840 & 0.558 / 0.844\\
+43 & 0.808 / 0.831 & 0.844 / 0.844 & -- & 0.715 / 0.838 & 0.569 / 0.842\\
+44 & 0.818 / 0.845 & 0.579 / 0.818 & -- & 0.614 / 0.827 & 0.590 / 0.844\\
+45 & 0.827 / 0.838 & 0.833 / 0.844 & -- & 0.642 / 0.827 & 0.524 / 0.845\\
+46 & 0.720 / 0.808 & 0.570 / 0.825 & -- & 0.686 / 0.837 & 0.616 / 0.848\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Heuristic Convergence Intuition}\label{a:conv}
+This appendix gives intuition only. For a strongly convex, smooth objective, bounds for FedAvg under heterogeneity typically combine three kinds of terms, which we write schematically as
+\begin{equation}
+\mathbb{E}[F(w^T)]-F^\ast\ \lesssim\ \underbrace{\text{optimization}}_{\to0\text{ with }T}+\underbrace{\text{heterogeneity}}_{\propto\Gamma}+\underbrace{\text{DP noise}}_{\propto\sigma^2C^2d/B^2},\label{e:conv}
+\end{equation}
+where $\Gamma$ measures the gap between the global and local optima. The DP term grows with the dimension $d$ and with $\sigma$, which grows as $\epsilon$ shrinks. The ResNet-10 objective is non-convex, so the strong-convexity assumption does not hold and this is a heuristic, not a guarantee for our setting. It agrees only qualitatively with the observed saturation (Section~\ref{s:disc}).
+
+\section{Artifact Status}\label{a:artifact}
+\begin{table}[!ht]
+\caption{What is and is not available for reproduction.}\label{t:art}
+\centering\footnotesize
+\begin{tabular}{p{3.0cm}p{4.6cm}}
+\toprule
+Item & Status\\
+\midrule
+Matched-epoch ResNet-10 cell (Section~\ref{s:fix}) & Two cells, per-run CSVs, full log and records (66 runs: 17 + 49) supplied; per-client sizes, $\sigma$ and $\epsilon$ logged for every run\\
+Follow-up cells (214-run set; long run) & Code, per-run CSVs and manifests supplied; one self-contained notebook cell each\\
+Main-grid ResNet-10 training code & \textbf{Not available}\\
+Main-grid per-seed CIFAR-10 accuracies & \textbf{Not available} (summary values only)\\
+Main-grid per-client $\sigma$ and $\epsilon$ & Reconstructed from regenerated partitions, not logged\\
+Software and hardware & Tesla T4; PyTorch 2.10 (matched-epoch cells); Opacus used in the main grid\\
+Docker packaging & Not tested\\
+\bottomrule
+\end{tabular}
+\end{table}
+All follow-up cells are single cells that read the CIFAR-10 and credit-card files from the Kaggle input directory and write their CSVs and a manifest to the working directory; no other files are needed.
+
+\section{Follow-up Configuration and Statistics}\label{a:follow}
+\begin{table*}[!t]
+\caption{Per-seed test accuracy (\%) of the matched-epoch ResNet-10 check, as seed:accuracy.}\label{t:perseed}
+\centering\scriptsize
+\begin{tabular}{p{2.6cm}p{6.4cm}p{6.4cm}}
+\toprule
+Arm & IID & $\alpha=0.1$\\
+\midrule
+No-DP, $E{=}1$ & 42:46.20, 43:46.22, 44:43.85, 45:44.42, 46:45.83 & 42:28.57, 43:22.97, 44:24.59, 45:23.78, 46:30.92\\
+No-DP, $E{=}2$ & 42:54.95, 43:53.47, 44:54.30, 45:53.55, 46:54.04 & 42:36.55, 43:28.54, 44:30.35, 45:33.42, 46:38.18\\
+DP $\epsilon{=}2$, $E{=}1$ & 42:24.76, 43:22.03, 44:23.93, 45:23.05, 46:22.65 & 42:19.93, 43:20.43, 44:18.21, 45:16.43, 46:17.29\\
+DP $\epsilon{=}2$, $E{=}2$ & 42:24.47, 43:23.54, 44:23.95 & 42:21.59, 43:18.98, 44:17.03\\
+DP $\epsilon{=}8$, $E{=}1$ & 42:29.02, 43:26.31, 44:27.94 & 42:22.76, 43:20.09, 44:18.71\\
+DP $\epsilon{=}16$, $E{=}1$ & 42:30.64, 43:27.58, 44:29.07 & 42:22.42, 43:20.31, 44:20.10\\
+Top-$K$ 10\%, $E{=}2$ & 42:46.19, 43:46.47, 44:45.38 & 42:13.12, 43:10.00, 44:10.01\\
+Top-$K$+EF, $E{=}2$ & 42:51.26, 43:49.86, 44:49.54 & 42:32.84, 43:20.69, 44:26.44\\
+\bottomrule
+\end{tabular}
+\end{table*}
+\textbf{Code and runs.} The 214 follow-up runs came from one self-contained notebook cell (3.00 h on a Tesla T4, hard stop at 3.8 h, no divergence, no duplicate runs); the earlier long run behind the Top-$K$, breakpoint, local-epoch, curve and Byzantine blocks ran 5.34 h in a second cell. Both write every run to CSV with a manifest, and a determinism check (two runs, same seed) matched exactly. The two cells are supplied with this paper's source archive. A timing demonstration with Ray was slower than serial (0.58$\times$) and says nothing about a real cluster.
+
+\textbf{Models and data.} Fraud: 199,364 training rows (0.1725\% fraud), validation and test prevalence 0.1732\%; MLP with 12,289 parameters. CIFAR-10: 10,000 training images, small CNN with 114,186 parameters, 10 clients, 20 rounds, AdamW (lr $10^{-3}$, batch 32) without DP and SGD (lr 0.1, batch 32) in the DP-with-SGD block. Fraud no-DP federated: AdamW lr $10^{-3}$, batch 256, 30 rounds. DP: Opacus, $C=1$, $\delta=10^{-5}$, per-client $\sigma$ with Poisson sampling, $\epsilon\in\{2,0.5\}$ for fraud and $\epsilon\in\{8,128\}$ for CIFAR. Seeds 42--46 (five) or three or two as stated.
+
+\textbf{Statistics.} Intervals are $t$-intervals over seeds; contrasts are paired by seed with Holm correction inside each family (47 contrasts in the 214-run set; 193 in the earlier long run, of which 5 stayed significant). Exact Mann--Whitney and Wilcoxon tests were also computed; with $n=5$ the exact Wilcoxon cannot go below $p=0.0625$. Collapse results are bimodal, so $t$-intervals on those cells are unreliable.
+
+\textbf{Matched-epoch ResNet-10 check (Section~\ref{s:fix}).} Two notebook cells: 17 runs in 1.51 h and 49 runs in 3.89 h on a Tesla T4 (all 49 planned runs finished; predictive time stop never triggered). The second cell wrote every run to \texttt{results\_resnet2.csv} and \texttt{records.jsonl} with per-client sizes, noise multipliers and $\epsilon$; Table~\ref{t:perseed} lists per-seed accuracies. Per-client $\sigma$ ranges (second cell): IID 1.95 ($\epsilon=2$, $E=1$), 2.61 ($E=2$), 0.87 ($\epsilon=8$), 0.66 ($\epsilon=16$); $\alpha=0.1$: 1.52--6.05 ($\epsilon=2$, $E=1$), 2.04--4.87 ($E=2$), 0.76--1.29 ($\epsilon=8$), 0.60--0.90 ($\epsilon=16$). Smallest and largest client at $\alpha=0.1$ across seeds: 91 (seed 45) and 1758 (seed 46) images. Single-seed sweep (IID, seed 42, $\epsilon=2$, $E=1$): clip 0.1: 24.72; clip 5: 24.73; lr $3\times10^{-4}$: 20.97; lr $3\times10^{-3}$: 22.92; $B=128$ ($\sigma=3.68$): 25.71; $B=256$ ($\sigma=5.12$): 22.88; reference 24.76.
+
+
+\begin{table}[!ht]
+\caption{Selected paired contrasts, follow-up fraud AUPRC (Holm-adjusted within family).}\label{t:contrast}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Contrast & Diff. & 95\% CI & Holm $p$\\
+\midrule
+IID: no-DP $-$ $\epsilon=2$ & .109 & [.094, .123] & .0003\\
+IID: no-DP $-$ $\epsilon=0.5$ & .392 & [.185, .600] & .038\\
+IID: noise off $-$ $\epsilon=2$ & .039 & [.012, .066] & .078\\
+0.5: no-DP $-$ $\epsilon=2$ & .545 & [.353, .737] & .010\\
+0.1: no-DP $-$ $\epsilon=2$ & .565 & [.507, .623] & .0001\\
+\bottomrule
+\end{tabular}
+\end{table}
+The intervals at $\alpha\le0.5$ concern bimodal data and are descriptive only.
+
+
+\end{document}
